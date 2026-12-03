@@ -55,7 +55,7 @@ export function blockedText(id) {
   const a = accounts().find((x) => x.id === id);
   if (!a) return "";
   const s = state(a);
-  return s.code === "off" || s.code === "sign_in" || s.code === "refused" || s.code === "error" ? s.text : "";
+  return s.code === "off" || s.code === "no_plan" || s.code === "sign_in" || s.code === "refused" || s.code === "error" ? s.text : "";
 }
 
 // A short-window refill cannot restore access while the weekly meter is empty.

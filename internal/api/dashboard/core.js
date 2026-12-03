@@ -795,7 +795,7 @@ const stamp = (iso) => (validTime(iso) ? Date.parse(iso) : 0);
 
 // The proxy's codes as the kinds the screens draw.
 //   kind: ready | off | usedup | limited | blocked | error
-const KIND = { ready: "ready", reserve: "ready", off: "off", sign_in: "blocked", refused: "error", error: "error", used_up: "usedup", resting: "limited", unavailable: "limited" };
+const KIND = { ready: "ready", reserve: "ready", off: "off", no_plan: "off", sign_in: "blocked", refused: "error", error: "error", used_up: "usedup", resting: "limited", unavailable: "limited" };
 
 // The account's state: {code, text, detail, until, usable, readAt, lanes}.
 // A lane is one kind of work: Claude meters Fable on its own allowance, so a
@@ -901,7 +901,8 @@ export function status(acct, key) {
 // so this does too.
 // The accounts no new session goes to, in an order that does not depend on
 // the order the proxy lists them in: waiting in reserve, then back soonest,
-// then the ones that need someone (sign-in, refused, error), then off.
+// then the ones that need someone (sign-in, refused, error), then the ones
+// that are off or have no plan.
 const REST_RANK = { ready: 0, usedup: 1, limited: 1, error: 2, blocked: 2, off: 3 };
 function restOrder(list, want) {
   const at = new Map(list.map((a) => [a.id, status(a, want)]));
@@ -946,7 +947,8 @@ export function plan(acct) {
   const renews = p.renews_on || "";
   // nextBill: when the plan bills next, to the minute, or 0 when only the day
   // is known (a date set by hand) or the plan does not bill again.
-  return { type: p.type || "", renews, ends, source: p.source || "", nextBill: Date.parse(p.next_bill_at || "") || 0 };
+  // ended: the provider says the subscription is over (cancelled or lapsed).
+  return { type: p.type || "", renews, ends, source: p.source || "", nextBill: Date.parse(p.next_bill_at || "") || 0, ended: !!p.ended };
 }
 
 export const tokens = (u) => (u.input_tokens || 0) + (u.output_tokens || 0) + (u.cache_read_tokens || 0) + (u.cache_write_tokens || 0);

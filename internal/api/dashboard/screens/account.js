@@ -77,6 +77,7 @@ function stateBanner(a) {
     const tail = s.code === "refused" ? " Skipped for new sessions until it answers again." : "";
     return `<div class="banner">${esc(s.text)}${s.detail && s.detail !== s.text ? ": " + esc(s.detail) : ""}.${tail}</div>`;
   }
+  if (s.code === "no_plan") return `<div class="banner hint"><span>${esc(s.text)}. No sessions go here. It is used again once the provider reports the plan as active, which is checked every hour.</span></div>`;
   if (s.code === "used_up" || s.code === "resting") {
     // A limit block already says which limit is out. Say it here only when
     // the hold comes from the provider with no limit reading to show for it.

@@ -216,7 +216,7 @@ func (s *ScoredSelector) assess(auth *Auth, model string, activeSessions int, no
 	if account == nil {
 		account = &accountRouting{}
 	}
-	if reason, refused := account.Health.refusedReason(now); refused {
+	if reason, refused := account.refusedReason(now); refused {
 		candidate.Excluded = true
 		candidate.Summary = capitalize(reason)
 		return candidate

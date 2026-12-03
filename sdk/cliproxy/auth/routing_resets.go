@@ -593,7 +593,7 @@ func (s *RoutingState) resetViews(auths []*Auth, now time.Time) (map[string][]Re
 					newest = meter.ObservedAt
 				}
 			}
-			_, entry.refused = entry.account.Health.refusedReason(now)
+			_, entry.refused = entry.account.refusedReason(now)
 			entry.usable = !auth.Disabled && !entry.refused && !newest.IsZero() && now.Sub(newest) < staleReadingAge
 		}
 		byProvider[provider] = append(byProvider[provider], entry)

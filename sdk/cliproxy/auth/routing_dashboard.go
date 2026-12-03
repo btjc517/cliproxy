@@ -117,7 +117,7 @@ func (s *RoutingState) Dashboard(auths []*Auth, now time.Time) RouterView {
 			ActiveSessions: sessions[auth.ID],
 			ObservedAt:     account.Facts.ObservedAt,
 		}
-		if reason, refused := account.Health.refusedReason(now); refused {
+		if reason, refused := account.refusedReason(now); refused {
 			accountView.Refused = capitalize(reason)
 		}
 		if account.Resets != nil {

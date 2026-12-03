@@ -23,6 +23,7 @@ export function accountBadge(a, next) {
 
 export function planCell(a) {
   const p = plan(a);
+  if (p.ended) return `<span class="muted">${state(a).code === "no_plan" ? "Cancelled" : "Cancelled, still paid up"}</span>`;
   if (p.ends) return warnState("Ends " + planDay(p.ends), "sm");
   if (p.renews) return esc(planDay(p.renews));
   return `<span class="muted">–</span>`;

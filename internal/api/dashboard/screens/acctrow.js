@@ -17,7 +17,7 @@ const back = (t) => (t ? "back " + (isToday(t) ? clock(t) : resetShort(t)) : "")
 
 // States with no reading worth drawing: the account is off, or the provider
 // is turning it away, so a bar would promise allowance nobody can use.
-const noReading = (s) => s.code === "off" || s.code === "sign_in" || s.code === "refused" || s.code === "error";
+const noReading = (s) => s.code === "off" || s.code === "no_plan" || s.code === "sign_in" || s.code === "refused" || s.code === "error";
 
 // The account's state in one line: a dot, a few words, and when it changes.
 //   on: serving sessions; idle: ready; part: out of one kind of work;
@@ -28,6 +28,8 @@ export function stateCell(a, opts = {}) {
   const warn = (text, title = "") => `<span class="state" title="${esc(title || text)}">${warnIcon(14)}<span class="clamp">${esc(text)}</span></span>`;
   switch (s.code) {
     case "off": return line("off", "Off");
+    // A plan that was cancelled is a choice, not a fault: it reads like Off.
+    case "no_plan": return line("off", s.text, "", (s.detail ? s.detail + ". " : "") + "Used again once the plan is active.");
     case "sign_in":
     case "error":
       // The way back in sits on the row that needs it.

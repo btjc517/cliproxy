@@ -89,10 +89,12 @@ func numberValue(value any) (float64, bool) {
 // day and time, so a time that has passed is carried forward to the next one.
 // A manual date has no time of day, so it gives no next_bill_at.
 func dashboardAccountPlan(auth *coreauth.Auth, facts *coreauth.PlanFacts, now time.Time) gin.H {
-	plan := gin.H{"type": "", "renews_on": "", "ends_on": "", "source": "", "next_bill_at": ""}
+	plan := gin.H{"type": "", "renews_on": "", "ends_on": "", "source": "", "next_bill_at": "", "ended": false}
 	if auth == nil {
 		return plan
 	}
+	// The provider's own word that the subscription is over.
+	plan["ended"] = facts != nil && facts.Ended() && strings.EqualFold(auth.Provider, "claude")
 	location := now.Location()
 	claims := extractCodexIDTokenClaims(auth)
 	if planType, _ := claims["plan_type"].(string); planType != "" {

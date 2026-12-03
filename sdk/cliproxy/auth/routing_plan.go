@@ -23,6 +23,47 @@ func (p PlanFacts) Active() bool {
 	return !p.StartedAt.IsZero() && (p.Status == "" || strings.EqualFold(p.Status, "active"))
 }
 
+// Ended reports whether the provider says the subscription is over: cancelled
+// and past its paid time, or lapsed. A plan cancelled but still inside the
+// time already paid for keeps answering, so Ended alone never takes an
+// account out of use: see accountRouting.refusedReason.
+func (p PlanFacts) Ended() bool {
+	switch strings.ToLower(strings.TrimSpace(p.Status)) {
+	case "canceled", "cancelled", "expired", "ended", "inactive":
+		return true
+	}
+	return false
+}
+
+// EndedText says an ended subscription in two words.
+func (p PlanFacts) EndedText() string {
+	switch strings.ToLower(strings.TrimSpace(p.Status)) {
+	case "canceled", "cancelled":
+		return "Plan cancelled"
+	}
+	return "Plan ended"
+}
+
+// PlanInDoubt reports whether an account's subscription is worth reading
+// again soon: the provider refuses the account, or said the subscription is
+// over. A plan that lapses or is bought again changes either within the hour.
+func (s *RoutingState) PlanInDoubt(authID string, now time.Time) bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	account := s.accounts[authID]
+	if account == nil {
+		return false
+	}
+	if account.Plan != nil && account.Plan.Ended() {
+		return true
+	}
+	_, refused := account.refusedReason(now)
+	return refused
+}
+
 // ParseClaudeProfilePlan reads the subscription facts in the body of
 // GET /api/oauth/profile. It returns nil when the body names no organization,
 // so a failed read leaves the last facts in place.

@@ -467,7 +467,7 @@ func (s *RoutingState) modelAllowanceOpen(auths []*Auth, model string, now time.
 			}
 		}
 		if account != nil {
-			if _, refused := account.Health.refusedReason(now); refused {
+			if _, refused := account.refusedReason(now); refused {
 				continue
 			}
 		}

@@ -393,6 +393,23 @@ export function allowanceLines(ids, kind, now) {
   }).filter(Boolean);
 }
 
+// "1 of 6 Claude · 2 of 2 Codex": a count per provider, since the two pools
+// are used apart and one sum hides which of them has room. groups: [{provider,
+// have, total}]. One provider reads as the bare count.
+export function countsText(groups) {
+  const shown = groups.filter((g) => g.total > 0);
+  if (shown.length < 2) return shown.length ? `${shown[0].have} of ${shown[0].total}` : "0 of 0";
+  return shown.map((g) => `${g.have} of ${g.total} ${providerTitle(g.provider)}`).join(" · ");
+}
+// Counts of lines per provider, Claude first: have counts the lines that pass.
+function lineCounts(ls, pass) {
+  const prov = new Map(accounts().map((a) => [a.id, a.provider]));
+  return ["claude", "codex"].map((provider) => {
+    const mine = ls.filter((l) => prov.get(l.id) === provider);
+    return { provider, have: mine.filter(pass).length, total: mine.length };
+  });
+}
+
 // Allowance left at t: the reading up to now, the projection after. Nothing
 // after the last reading of an account that cannot be used.
 export const leftAt = (l, t, now) => (l.blocked && t > l.lastAt ? null : t <= now ? (t >= now - 60e3 ? l.tr.leftNow : readingAt(l.ser, t)) : projectedAt(l.tr, now, l.period, t));
@@ -565,14 +582,12 @@ function allowancePanel(ctx, o) {
     // The selection's own end, wherever the window is: a pan or zoom must
     // not change what the figure says about it.
     const t = ctx.range.end;
-    const have = ls.filter((l) => (leftAt(l, t, now) ?? 0) > 0).length;
-    figure = `${have} of ${ls.length}`;
+    figure = countsText(lineCounts(ls, (l) => (leftAt(l, t, now) ?? 0) > 0));
     qual = `have allowance by ${endText(ctx.range.end, now)}`;
   } else {
     // How many accounts have this allowance to use now, by the same state
     // every other screen counts with.
-    const have = ls.filter((l) => hasAllowanceNow(l.id, win, l.tr));
-    figure = `${have.length} of ${ls.length}`;
+    figure = countsText(lineCounts(ls, (l) => hasAllowanceNow(l.id, win, l.tr)));
     qual = `have ${WINDOW_NAME[win].toLowerCase().replace("fable", "Fable")} allowance now`;
     const weeklyBlocked = ls.filter((l) => l.tr.blockedByWeek).length;
     if (weeklyBlocked) qual += ` · ${weeklyBlocked} at weekly limit`;
@@ -646,15 +661,15 @@ function availablePanel(ctx) {
   }).join("")).join("");
   const logos = `<div class="av-logos">${rows.map((r, k) => `<span style="top:${9 + k * 24}px">${logo(r.provider)}</span>`).join("")}</div>`;
   const html = plot({ group: ctx.group, panel: "available", window: v, ticks: ctx.ticks, height, labels: ctx.labels, y: null, content, over: (ctx.hint || "") }).replace('<div class="tp"', `<div class="tp av"`).replace('<div class="tp-area"', `${logos}<div class="tp-area"`);
-  const total = rows.reduce((t, r) => t + r.total, 0);
+  const countsAt = (t) => countsText(rows.map((r) => ({ provider: r.provider, have: r.at(t), total: r.total })));
   const countAt = (t) => rows.reduce((n, r) => n + r.at(t), 0);
   let figure, qual = "";
   if (ctx.range) {
     const t = ctx.range.end;
-    figure = `${countAt(t)} of ${total}`;
+    figure = countsAt(t);
     qual = t > now ? `by ${dateText(t, now)}, forecast` : `at ${dateText(t, now)} ${clock(t)}`;
   } else {
-    figure = `${countAt(now)} of ${total}${v.end > now ? " now" : ""}`;
+    figure = countsAt(now) + (v.end > now ? " now" : "");
     const dead = rows.filter((r) => r.at(now) === 0);
     const live = rows.filter((r) => r.at(now) > 0);
     if (dead.length && live.length) {
@@ -666,7 +681,7 @@ function availablePanel(ctx) {
   const probe = (t, el, hovered) => {
     const n = countAt(t);
     return {
-      chip: n === 0 ? "None" : `${n} of ${total}`,
+      chip: n === 0 ? "None" : countsAt(t),
       chipTop: 6,
       card: hovered ? card({ title: instant(t, now), rows: rows.map((r) => ({ lead: `<span class="lg">${logo(r.provider)}</span>`, k: providerTitle(r.provider), v: r.at(t) === 0 ? "None" : `${r.at(t)} of ${r.total}`, cls: r.at(t) === 0 ? "err" : "" })) }) : "",
       cardTop: 0,
