@@ -107,10 +107,14 @@ func (s *ScoredSelector) now() time.Time {
 func (s *ScoredSelector) Pick(ctx context.Context, provider, model string, opts cliproxyexecutor.Options, auths []*Auth) (*Auth, error) {
 	_ = opts
 	now := s.now()
-	available, err := getSelectorAvailableAuths(ctx, auths, provider, model, now)
+	available, err := getSelectorAvailableAuthsAcrossPriorities(ctx, auths, provider, model, now)
 	if err != nil {
 		return nil, err
 	}
+	// One rule picks the tier on every path, and Rank explains the same one.
+	// With session affinity the candidates arrive already chosen by it, and
+	// choosing again changes nothing.
+	available, _ = s.state.allowanceTier(available, model, now)
 	available = preferCodexWebsocketAuths(ctx, provider, available)
 	if len(available) == 1 {
 		return available[0], nil

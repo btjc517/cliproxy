@@ -272,7 +272,17 @@ func TestFableWorkMovesToTheReserveWhenTheTierAboveIsOutOfFable(t *testing.T) {
 	reserve.Attributes = map[string]string{"priority": "-1"}
 	meters(reserve.ID, 0.2, 0.2)
 
-	view := state.Dashboard([]*Auth{top, reserve}, routerTestNow)
+	auths := []*Auth{top, reserve}
+	view := state.Dashboard(auths, routerTestNow)
+	// The picker itself moves, with or without sessions pinned to accounts.
+	selector := NewScoredSelector(ScorerConfig{}, state)
+	selector.nowFunc = func() time.Time { return routerTestNow }
+	for model, want := range map[string]string{"claude-fable-5-2": reserve.ID, "claude-opus-5-5": top.ID} {
+		picked, errPick := selector.Pick(context.Background(), "claude", model, cliproxyexecutor.Options{}, auths)
+		if errPick != nil || picked.ID != want {
+			t.Fatalf("%s goes to %s (%v), want %s", model, picked.ID, errPick, want)
+		}
+	}
 	got := view.Accounts[reserve.ID].State
 	if !got.Lanes[0].Usable || got.Lanes[0].Standby {
 		t.Fatalf("the reserve takes Fable work now: %+v", got.Lanes[0])
