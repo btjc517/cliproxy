@@ -219,3 +219,11 @@ test('a limit is drawn as used up only when the proxy says that limit is spent',
   assert.equal(lim.week.spent, false);
   assert.equal(Math.round(left(lim.week)), 80);
 });
+
+test('the key prompt says where the management key is kept', async () => {
+  const { keyHome } = await import('../../internal/api/dashboard/core.js');
+  S.data = { server: { host: 'desktop-home' } };
+  assert.equal(keyHome(), "It is kept on desktop-home, in the proxy's secrets folder, in the file mgmt-key.");
+  S.data = {};
+  assert.match(keyHome(), /^It is kept on the proxy's machine,/);
+});
