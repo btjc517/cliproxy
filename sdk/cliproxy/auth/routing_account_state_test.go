@@ -321,6 +321,29 @@ func TestManagerHandsTheScoredSelectorEveryTier(t *testing.T) {
 	}
 }
 
+// Only the scorer keeps work off a shared window that is nearly full. With
+// another router placing sessions, an account at 98% that the provider has
+// not refused still takes work, and the state must say so.
+func TestNearlyFullWeekIsUsableUnlessTheScorerPlacesSessions(t *testing.T) {
+	week := routerTestNow.Add(72 * time.Hour)
+	for mode, wantUsable := range map[string]bool{"live": false, "shadow": true, "off": true} {
+		state := newTestRoutingState(routerTestNow)
+		state.SetScorer(mode, ScorerConfig{})
+		nearly := routerTestAuth("a-nearly", "codex", "nearly@example.com")
+		setMeter(state, nearly.ID, "codex", Meter{Name: "primary", Utilization: 0.985, Window: 7 * 24 * time.Hour, ResetAt: week})
+		refused := routerTestAuth("b-refused", "codex", "refused@example.com")
+		setMeter(state, refused.ID, "codex", Meter{Name: "primary", Utilization: 0.985, Status: "rejected", Window: 7 * 24 * time.Hour, ResetAt: week})
+
+		view := state.Dashboard([]*Auth{nearly, refused}, routerTestNow)
+		if got := view.Accounts[nearly.ID].State; got.Usable != wantUsable {
+			t.Errorf("%s: a week at 98.5%% usable = %v, want %v (%+v)", mode, got.Usable, wantUsable, got)
+		}
+		if got := view.Accounts[refused.ID].State; got.Usable || got.Code != AccountStateUsedUp {
+			t.Errorf("%s: a week the provider refuses is used up under every router: %+v", mode, got)
+		}
+	}
+}
+
 // The router holds a credential per model. One model failing must not close
 // the account for the models it still serves.
 func TestOneModelFailingLeavesTheOthersUsable(t *testing.T) {
