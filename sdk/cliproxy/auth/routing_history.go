@@ -18,7 +18,9 @@ const (
 // MeterSeries is one meter's used share on a fixed time grid, for the
 // dashboard's allowance chart, with how fast it has been filling.
 type MeterSeries struct {
-	Name          string    `json:"name"`
+	Name string `json:"name"`
+	// Role is what the window is: "week", "short" or "fable".
+	Role          string    `json:"role"`
 	Long          bool      `json:"long"`
 	Start         time.Time `json:"start"`
 	StepSeconds   int64     `json:"step_seconds"`
@@ -41,8 +43,9 @@ type MeterSeries struct {
 	BurnedSince time.Time `json:"burned_since"`
 }
 
-// MeterHistory returns, per credential, the 5-hour and weekly meters as
-// series for the dashboard. Credentials with no readings are left out.
+// MeterHistory returns, per credential, the shared windows and the Fable
+// allowance as series for the dashboard. Credentials with no readings are
+// left out.
 func (s *RoutingState) MeterHistory(authIDs []string, now time.Time) map[string][]MeterSeries {
 	out := make(map[string][]MeterSeries)
 	for _, id := range authIDs {
@@ -52,31 +55,36 @@ func (s *RoutingState) MeterHistory(authIDs []string, now time.Time) map[string]
 		}
 		var series []MeterSeries
 		for name, meter := range account.Meters {
-			if meter == nil || !meterIsMain(name) {
+			role := meterRole(account.Provider, meter)
+			if meter == nil || (role != meterRoleWeek && role != meterRoleShort && role != meterRoleFable) {
 				continue
 			}
 			samples := account.History[name]
 			if len(samples) == 0 {
 				continue
 			}
-			series = append(series, meterSeries(*meter, samples, now))
+			one := meterSeries(*meter, samples, now)
+			one.Role = role
+			series = append(series, one)
 		}
 		if len(series) == 0 {
 			continue
 		}
-		sort.Slice(series, func(i, j int) bool { return !series[i].Long && series[j].Long })
+		sort.Slice(series, func(i, j int) bool { return seriesOrder(series[i]) < seriesOrder(series[j]) })
 		out[id] = series
 	}
 	return out
 }
 
-// meterIsMain reports whether name is a provider's 5-hour or shared weekly window.
-func meterIsMain(name string) bool {
-	switch name {
-	case "5h", "7d", "primary", "secondary":
-		return true
+// seriesOrder puts the short window first, then the week, then Fable.
+func seriesOrder(series MeterSeries) int {
+	switch series.Role {
+	case meterRoleShort:
+		return 0
+	case meterRoleWeek:
+		return 1
 	}
-	return false
+	return 2
 }
 
 func meterSeries(meter Meter, samples []MeterSample, now time.Time) MeterSeries {

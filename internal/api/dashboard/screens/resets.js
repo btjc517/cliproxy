@@ -1,7 +1,7 @@
 // Resets: the one-off limit resets each account holds, what each one clears,
 // the advice on it, a button that uses it, and the record of past uses.
 import {
-  S, esc, logo, pill, table, menu, closeMenu, api, write, accounts, names, status, limits, left,
+  S, esc, logo, pill, table, menu, closeMenu, api, write, accounts, names, state, limits, left,
   resetShort, resetLong, clock, isToday,
 } from "../core.js";
 import { region } from "../paint.js";
@@ -33,20 +33,19 @@ function clearsSentence(g) {
 // "Week, Fable week, 5-hour window"
 const clearsShort = (g) => { const s = clearsList(g).join(", "); return s ? s.charAt(0).toUpperCase() + s.slice(1) : ""; };
 const title = (g) => g.title || "Usage reset";
+// A reset's name inside a sentence: "full reset", and "Fable reset" as it is.
+const named = (g) => { const t = title(g); return /^Fable/.test(t) ? t : t.charAt(0).toLowerCase() + t.slice(1); };
 
 // Where the account stands, in a few words: what a reset would change.
 function standing(a) {
-  const st = status(a);
+  const s = state(a);
+  if (s.code !== "ready" && s.code !== "reserve") return s.text + (s.until ? ", back " + resetLong(s.until) : "");
   const lim = limits(a);
-  if (st.kind === "off") return "Off";
-  if (st.kind === "blocked" || st.kind === "error") return st.text;
-  const week = lim.week;
-  const reset = st.until || week?.reset;
-  const extraOut = (lim.extra || []).filter((m) => left(m) <= 2).map((m) => m.title);
-  if (st.kind === "usedup") return "Week used up" + (reset ? ", back " + resetLong(reset) : "");
-  if (extraOut.length) return extraOut.join(", ") + " used up" + (week ? " · " + Math.round(left(week)) + "% of week left" : "");
-  if (st.kind === "limited") return st.text;
-  return week ? Math.round(left(week)) + "% of week left" : "No reading yet";
+  const parts = s.lanes.filter((l) => !l.usable).map((l) => l.reason);
+  const fableOut = s.lanes.some((l) => !l.usable && l.key === "fable");
+  if (lim.fable && !fableOut) parts.push(Math.round(left(lim.fable)) + "% of Fable left");
+  if (lim.week) parts.push(Math.round(left(lim.week)) + "% of week left");
+  return parts.join(" · ") || "No reading yet";
 }
 
 function adviceCell(g) {
@@ -63,7 +62,7 @@ function confirmUse(anchor, a, g) {
   const advice = adv.reason ? `<div class="muted"><span class="strong" style="color:var(--fg)">${lead}.</span> ${esc(adv.reason)}</div>` : "";
   const many = g.total > 1 ? ` ${g.left} of ${g.total} left.` : "";
   menu(anchor, [{
-    html: `<div class="field" style="gap:10px"><div class="ui strong">Use the ${esc(title(g).toLowerCase())} on ${esc(a.email)}?</div>
+    html: `<div class="field" style="gap:10px"><div class="ui strong">Use the ${esc(named(g))} on ${esc(a.email)}?</div>
       <div class="muted">Clears ${esc(clearsSentence(g))} now. It works once and cannot be undone.${many}</div>${advice}
       <div class="row gap8" style="justify-content:flex-end"><button class="btn" data-x>Cancel</button><button class="btn primary" data-ok>Use reset</button></div></div>`,
     mount: (el) => {
@@ -139,7 +138,7 @@ function noneLeft(accts) {
   const rows = accts.filter((a) => !unused(a).length).map((a) => {
     const all = grants(a);
     const read = router().accounts?.[a.id]?.resets_observed_at;
-    const why = all.length ? `${all.length} used` : read ? "None granted" : status(a).kind === "blocked" ? "Not read: sign in again" : "Not read yet";
+    const why = all.length ? `${all.length} used` : read ? "None granted" : state(a).code === "sign_in" ? "Not read: sign in again" : "Not read yet";
     return { cls: "dim", cells: [logo(a.provider), `<a class="clamp" href="#/accounts/${encodeURIComponent(a.id)}">${esc(a.email)}</a>`, `<span class="muted">${esc(why)}</span>`] };
   });
   if (!rows.length) return "";
@@ -164,14 +163,45 @@ function resetEvents() {
   return `<div class="sec last"><div class="sech tall"><div class="t"><b>Recent uses</b></div></div>${table(cols, rows)}</div>`;
 }
 
-// A small tag for an account elsewhere on the dashboard: it has a reset to
-// use. Brand-coloured when the advice is to use one now.
-export function resetTag(a) {
+// An account's unused resets, named, for any row on the dashboard: one chip
+// per kind ("Fable reset", "Full reset"), with a count when it holds several
+// of a kind. A chip opens the same confirmation as the Resets page, so a
+// reset is used from wherever the account is shown. Brand-coloured when the
+// advice is to use it now. bindResetChips makes them work.
+export function resetChips(a) {
   const mine = unused(a);
-  if (!mine.length) return "";
-  const use = mine.some((g) => g.advice?.action === "use");
-  return `<a class="pill ${use ? "" : "grey"}" href="#/resets" title="${use ? "A reset is worth using now" : "Unused resets"}">${use ? "Use reset" : mine.length + (mine.length === 1 ? " reset" : " resets")}</a>`;
+  if (!mine.length || state(a).code === "off") return "";
+  const kinds = new Map();
+  for (const g of mine) {
+    const k = kinds.get(title(g)) || { first: g, n: 0, use: false };
+    k.n += g.left > 1 ? g.left : 1;
+    if (g.advice?.action === "use" && !k.use) { k.use = true; k.first = g; }
+    kinds.set(title(g), k);
+  }
+  return `<span class="chips">${[...kinds.entries()].map(([name, k]) => {
+    const g = k.first;
+    const tip = `Clears ${clearsSentence(g)}. ${k.use ? "Worth using now. " : ""}${g.advice?.reason || ""}`;
+    return `<button class="pill chip ${k.use ? "" : "grey"}" data-reset-chip="${esc(a.id)}|${esc(g.id)}" title="${esc(tip)}">${esc(k.n > 1 ? `${k.n} ${name}s` : name)}</button>`;
+  }).join("")}</span>`;
 }
+
+export function bindResetChips(root) {
+  root.querySelectorAll("[data-reset-chip]").forEach((b) => {
+    b.onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const [id, grant] = b.dataset.resetChip.split("|");
+      const a = accounts().find((x) => x.id === id);
+      const g = a && grants(a).find((x) => x.id === grant);
+      if (!g) return;
+      if (g.usable_now) confirmUse(b, a, g);
+      else location.hash = "#/resets";
+    };
+  });
+}
+
+// The same chips where a screen draws its rows itself.
+export const resetTag = resetChips;
 
 // One line for Overview when a reset is worth using now.
 export function suggestionBanner() {
@@ -180,7 +210,7 @@ export function suggestionBanner() {
   const s = list[0];
   const more = list.length > 1 ? ` and ${list.length - 1} more` : "";
   const g = grants(s.a).find((x) => x.id === s.grant?.id) || {};
-  return `<a class="banner hint" href="#/resets"><span class="clamp"><b>Worth using now: the ${esc(title(g).toLowerCase())} on ${esc(s.a.email)}${more}.</b> ${esc(s.advice?.reason || "")}</span><span class="pill">Open resets</span></a>`;
+  return `<a class="banner hint" href="#/resets"><span class="clamp"><b>Worth using now: the ${esc(named(g))} on ${esc(s.a.email)}${more}.</b> ${esc(s.advice?.reason || "")}</span><span class="pill">Open resets</span></a>`;
 }
 
 // The Resets page.

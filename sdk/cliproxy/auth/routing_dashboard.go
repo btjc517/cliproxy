@@ -14,8 +14,11 @@ type RouterView struct {
 	Headroom    map[string]float64           `json:"headroom,omitempty"`
 	MaxSessions int                          `json:"max_sessions"`
 	Accounts    map[string]RouterAccountView `json:"accounts"`
-	Rankings    []RouterRanking              `json:"rankings,omitempty"`
-	Shadow      *ShadowSummary               `json:"shadow,omitempty"`
+	// Lanes counts each provider's usable accounts per kind of work. With the
+	// account states it is the only source for "how many accounts work now".
+	Lanes    []LaneSummary   `json:"lanes"`
+	Rankings []RouterRanking `json:"rankings,omitempty"`
+	Shadow   *ShadowSummary  `json:"shadow,omitempty"`
 	// ResetMode is "auto" when resets are used automatically, else "off".
 	ResetMode string `json:"reset_mode"`
 	// ResetSuggestions are the resets worth using now, best first.
@@ -26,12 +29,14 @@ type RouterView struct {
 
 // RouterAccountView is one credential's meters and health.
 type RouterAccountView struct {
-	Meters         []MeterView `json:"meters"`
-	BindingClaim   string      `json:"binding_claim,omitempty"`
-	OverageStatus  string      `json:"overage_status,omitempty"`
-	Refused        string      `json:"refused,omitempty"`
-	ActiveSessions int         `json:"active_sessions"`
-	ObservedAt     time.Time   `json:"observed_at,omitempty"`
+	// State says what the account can do right now.
+	State          AccountStateView `json:"state"`
+	Meters         []MeterView      `json:"meters"`
+	BindingClaim   string           `json:"binding_claim,omitempty"`
+	OverageStatus  string           `json:"overage_status,omitempty"`
+	Refused        string           `json:"refused,omitempty"`
+	ActiveSessions int              `json:"active_sessions"`
+	ObservedAt     time.Time        `json:"observed_at,omitempty"`
 	// Resets are the account's usage resets with advice on each.
 	Resets []ResetGrantView `json:"resets,omitempty"`
 	// ResetsObservedAt is when the resets were last read from the provider.
@@ -40,7 +45,10 @@ type RouterAccountView struct {
 
 // MeterView is one meter as the dashboard draws it.
 type MeterView struct {
-	Name          string    `json:"name"`
+	Name string `json:"name"`
+	// Role is what the window is, whatever the provider calls it: "week",
+	// "short", "fable", "model" or "extra".
+	Role          string    `json:"role"`
 	Title         string    `json:"title"`
 	Utilization   float64   `json:"utilization"`
 	ResetAt       time.Time `json:"reset_at,omitempty"`
@@ -57,7 +65,10 @@ type MeterView struct {
 
 // RouterRanking is the scored selector's ranking for one provider.
 type RouterRanking struct {
-	Provider   string           `json:"provider"`
+	Provider string `json:"provider"`
+	// Lane is the kind of work the ranking is for, and Title its name.
+	Lane       string           `json:"lane"`
+	Title      string           `json:"title,omitempty"`
 	Model      string           `json:"model,omitempty"`
 	Candidates []RouteCandidate `json:"candidates"`
 }
@@ -93,6 +104,8 @@ func (s *RoutingState) Dashboard(auths []*Auth, now time.Time) RouterView {
 		byProvider[provider] = append(byProvider[provider], auth)
 		account := s.account(auth.ID)
 		if account == nil {
+			// No reading yet: the account still has a state.
+			view.Accounts[auth.ID] = RouterAccountView{Meters: []MeterView{}}
 			continue
 		}
 		accountView := RouterAccountView{
@@ -112,6 +125,7 @@ func (s *RoutingState) Dashboard(auths []*Auth, now time.Time) RouterView {
 			effective, wasReset := effectiveMeter(*meter, now)
 			meterView := MeterView{
 				Name:              meter.Name,
+				Role:              meterRole(provider, meter),
 				Title:             meterTitle(provider, meter),
 				Utilization:       effective.Utilization,
 				ResetAt:           effective.ResetAt,
@@ -134,40 +148,52 @@ func (s *RoutingState) Dashboard(auths []*Auth, now time.Time) RouterView {
 		})
 		view.Accounts[auth.ID] = accountView
 	}
-	if mode == "" || mode == "off" {
-		return view
-	}
-	providers := make([]string, 0, len(byProvider))
-	for provider := range byProvider {
-		providers = append(providers, provider)
-	}
-	sort.Strings(providers)
-	for _, provider := range providers {
+	live := mode != "" && mode != "off"
+	for _, provider := range sortedProviders(byProvider) {
 		candidates := byProvider[provider]
 		sort.Slice(candidates, func(i, j int) bool { return candidates[i].ID < candidates[j].ID })
-		model := s.lastModelFor(provider)
-		view.Rankings = append(view.Rankings, RouterRanking{
-			Provider:   provider,
-			Model:      model,
-			Candidates: scorer.Rank(model, candidates, now),
-		})
+		states, lanes := s.providerStates(provider, candidates, now)
+		for id, state := range states {
+			accountView := view.Accounts[id]
+			accountView.State = state
+			view.Accounts[id] = accountView
+		}
+		for index := range lanes {
+			lane := &lanes[index]
+			if !live {
+				continue
+			}
+			ranking := RouterRanking{Provider: provider, Lane: lane.Key, Title: lane.Title, Model: lane.Model, Candidates: scorer.Rank(lane.Model, candidates, now)}
+			for _, candidate := range ranking.Candidates {
+				if !candidate.Excluded {
+					lane.Next = candidate.AuthID
+					break
+				}
+			}
+			view.Rankings = append(view.Rankings, ranking)
+		}
+		view.Lanes = append(view.Lanes, lanes...)
+	}
+	if !live {
+		return view
 	}
 	summary := s.shadowSummary(now, 10)
 	view.Shadow = &summary
 	return view
 }
 
-// meterOrder puts the 5-hour window first, the shared week second and any
-// per-model windows after them.
+// meterOrder puts the shared week first, then each model's own week, then
+// the short window and anything else.
 func meterOrder(meter MeterView) string {
-	switch meter.Name {
-	case "5h", "primary":
+	switch meter.Role {
+	case meterRoleWeek:
 		return "0"
-	case "7d", "secondary":
+	case meterRoleFable:
 		return "1"
+	case meterRoleModel:
+		return "2" + meter.Name
+	case meterRoleShort:
+		return "3"
 	}
-	if meter.Long {
-		return "3" + meter.Name
-	}
-	return "2" + meter.Name
+	return "4" + meter.Name
 }

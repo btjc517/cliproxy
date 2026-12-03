@@ -58,6 +58,8 @@ const (
 	fiveHourWindow = 5 * time.Hour
 	// longWindowMin separates long (weekly) windows from short (5-hour) ones.
 	longWindowMin = 24 * time.Hour
+	// monthWindowMin is the shortest window named a month rather than a week.
+	monthWindowMin = 27 * 24 * time.Hour
 )
 
 // parseMeters reads the meters and account facts carried by one response.
@@ -232,6 +234,105 @@ func meterIsShort(meter *Meter) bool {
 		return meter.Window < longWindowMin
 	}
 	return strings.HasPrefix(meter.Name, "5h") || strings.HasSuffix(meter.Name, "primary")
+}
+
+// isSharedMeterName reports whether name is a window every model draws on:
+// Claude's plain 5-hour and weekly claims, or Codex's two plain windows. A
+// provider reports all of an account's shared windows on every response.
+func isSharedMeterName(name string) bool {
+	switch name {
+	case "5h", "7d", "primary", "secondary":
+		return true
+	}
+	return false
+}
+
+// Meter roles, as the dashboard names them. A role comes from the window's
+// length and what it covers, never from the provider's name for it: Codex
+// calls its first window "primary" whether it lasts five hours or a week.
+const (
+	meterRoleWeek  = "week"  // the shared long window
+	meterRoleShort = "short" // the shared short window
+	meterRoleFable = "fable" // the Fable allowance
+	meterRoleModel = "model" // another model family's own allowance
+	meterRoleExtra = "extra" // anything else the provider reports
+)
+
+func meterRole(provider string, meter *Meter) string {
+	if meter == nil {
+		return meterRoleExtra
+	}
+	if isSharedMeterName(meter.Name) {
+		if meterIsLong(meter) {
+			return meterRoleWeek
+		}
+		return meterRoleShort
+	}
+	if strings.EqualFold(strings.TrimSpace(provider), "claude") {
+		switch claudeClaimFamily(meter.Name) {
+		case "":
+		case "fable":
+			return meterRoleFable
+		default:
+			return meterRoleModel
+		}
+	}
+	return meterRoleExtra
+}
+
+// goneMeterAge is how much newer one shared window's reading must be than
+// another's before the older window counts as taken away. Shared windows are
+// reported together, so a window missing from a day of readings is gone.
+const goneMeterAge = 24 * time.Hour
+
+// dropUnreportedMeters removes the shared windows a response no longer
+// carries. A provider that lifts a limit, as Anthropic and OpenAI did with
+// the 5-hour window, simply stops reporting it, and the last reading would
+// otherwise stay on the account for good as a window that looks unused.
+// observed is what one response carried: only a response that reports some
+// shared window says anything about the others.
+func dropUnreportedMeters(account *accountRouting, observed map[string]*Meter) {
+	if account == nil {
+		return
+	}
+	reported := false
+	for name := range observed {
+		if isSharedMeterName(name) {
+			reported = true
+			break
+		}
+	}
+	if !reported {
+		return
+	}
+	for name := range account.Meters {
+		if isSharedMeterName(name) && observed[name] == nil {
+			delete(account.Meters, name)
+			delete(account.History, name)
+		}
+	}
+}
+
+// dropStaleSharedMeters removes a shared window whose reading is more than
+// goneMeterAge older than another shared window's on the same account. It
+// covers what dropUnreportedMeters cannot see: an account read only by the
+// usage probe, and readings stored before a limit was lifted.
+func dropStaleSharedMeters(account *accountRouting) {
+	if account == nil {
+		return
+	}
+	var newest time.Time
+	for name, meter := range account.Meters {
+		if meter != nil && isSharedMeterName(name) && meter.ObservedAt.After(newest) {
+			newest = meter.ObservedAt
+		}
+	}
+	for name, meter := range account.Meters {
+		if meter != nil && isSharedMeterName(name) && newest.Sub(meter.ObservedAt) > goneMeterAge {
+			delete(account.Meters, name)
+			delete(account.History, name)
+		}
+	}
 }
 
 // claudeModelFamilies are the model families Anthropic may meter separately.

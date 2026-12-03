@@ -566,13 +566,7 @@ type resetAccount struct {
 	meters map[string]Meter
 }
 
-func isSharedMeter(name string) bool {
-	switch name {
-	case "5h", "7d", "primary", "secondary":
-		return true
-	}
-	return false
-}
+func isSharedMeter(name string) bool { return isSharedMeterName(name) }
 
 // resetViews builds, under the lock, each account's resets with advice and
 // the list of resets worth using now, best first.
@@ -635,10 +629,8 @@ func (s *RoutingState) resetViews(auths []*Auth, now time.Time) (map[string][]Re
 					}
 				}
 				view := ResetGrantView{ResetGrant: grant, Advice: advice}
-				view.Kind, view.Title = resetKind(provider, grant)
-				for _, name := range grant.Clears {
-					view.ClearsTitles = append(view.ClearsTitles, resetMeterTitle(provider, name))
-				}
+				view.Kind, view.Title = resetKind(provider, grant, entry.meters)
+				view.ClearsTitles = resetClearsTitles(provider, grant, entry.meters)
 				views[entry.auth.ID] = append(views[entry.auth.ID], view)
 			}
 		}
@@ -669,15 +661,53 @@ func (s *RoutingState) resetViews(auths []*Auth, now time.Time) (map[string][]Re
 	return views, suggestions
 }
 
+// resetMeter returns a limit a reset names as the account has it. A provider
+// names a window by its slot, not its length: Codex's "primary" was a 5-hour
+// window and is now the week. So the account's own reading decides, and the
+// name only when there is none. present is false for a shared window the
+// account's readings show it does not have.
+func resetMeter(meters map[string]Meter, name string) (meter Meter, present bool) {
+	if known, ok := meters[name]; ok {
+		return known, true
+	}
+	if isSharedMeter(name) {
+		for other := range meters {
+			if isSharedMeter(other) {
+				return Meter{Name: name, Window: resetMeterWindow(name)}, false
+			}
+		}
+	}
+	return Meter{Name: name, Window: resetMeterWindow(name)}, true
+}
+
+// resetClearsTitles names the limits a reset clears on this account, each
+// once, leaving out the ones the account does not have.
+func resetClearsTitles(provider string, grant ResetGrant, meters map[string]Meter) []string {
+	var titles []string
+	for _, name := range grant.Clears {
+		meter, present := resetMeter(meters, name)
+		if !present {
+			continue
+		}
+		if title := meterTitle(provider, &meter); !containsString(titles, title) {
+			titles = append(titles, title)
+		}
+	}
+	return titles
+}
+
 // resetKind sorts a reset by the limits it clears and names it.
-func resetKind(provider string, grant ResetGrant) (kind, title string) {
+func resetKind(provider string, grant ResetGrant, meters map[string]Meter) (kind, title string) {
 	family, short := "", false
 	for _, name := range grant.Clears {
-		meter := &Meter{Name: name}
+		meter, present := resetMeter(meters, name)
+		if !present {
+			continue
+		}
 		switch {
-		case isSharedMeter(name) && meterIsLong(meter):
+		case isSharedMeter(name) && meterIsLong(&meter):
 			return "full", "Full reset"
-		case meterIsShort(meter):
+		case meterIsShort(&meter):
 			short = true
 		case family == "" && strings.EqualFold(provider, "claude"):
 			family = claudeClaimFamily(name)
@@ -841,7 +871,7 @@ func adviseReset(provider string, entry *resetAccount, grant ResetGrant, status 
 	// The advice rests on how full the limit is, so an old reading of it is
 	// not acted on, however fresh the list of resets is.
 	if now.Sub(target.ObservedAt) >= resetReadingMaxAge {
-		return ResetAdvice{Action: "hold", Meter: target.Name, Reason: "No recent reading of the " + resetLimitName(provider, target.Name) + expiry}
+		return ResetAdvice{Action: "hold", Meter: target.Name, Reason: "No recent reading of the " + resetLimitName(provider, target) + expiry}
 	}
 	advice := ResetAdvice{Meter: target.Name, Gain: target.Utilization}
 	if targetSpent {
@@ -850,7 +880,7 @@ func adviseReset(provider string, entry *resetAccount, grant ResetGrant, status 
 	if target.ResetAt.After(now) {
 		advice.EarlyHours = target.ResetAt.Sub(now).Hours()
 	}
-	title := resetLimitName(provider, target.Name)
+	title := resetLimitName(provider, target)
 	early := durationText(time.Duration(advice.EarlyHours * float64(time.Hour)))
 
 	if !targetSpent {
@@ -877,7 +907,7 @@ func adviseReset(provider string, entry *resetAccount, grant ResetGrant, status 
 			continue
 		}
 		advice.Action = "hold"
-		advice.Reason = "Would not help yet: the account is also at its " + resetLimitName(provider, name) + expiry
+		advice.Reason = "Would not help yet: the account is also at its " + resetLimitName(provider, entry.spent[name]) + expiry
 		return advice
 	}
 	if !grant.UsableNow {
@@ -939,25 +969,20 @@ func containsString(list []string, target string) bool {
 	return false
 }
 
-// resetMeterTitle names a meter for advice: "week", "5-hour window",
-// "Fable week".
-func resetMeterTitle(provider, name string) string {
-	return meterTitle(provider, &Meter{Name: name, Window: resetMeterWindow(name)})
-}
-
 // resetLimitName names a limit for advice: "5-hour limit", "weekly limit",
-// "Fable weekly limit".
-func resetLimitName(provider, name string) string {
-	meter := &Meter{Name: name}
+// "Fable weekly limit". The meter's own window decides which.
+func resetLimitName(provider string, meter Meter) string {
 	base := "limit"
 	switch {
-	case meterIsLong(meter):
+	case meter.Window >= monthWindowMin:
+		base = "monthly limit"
+	case meterIsLong(&meter):
 		base = "weekly limit"
-	case meterIsShort(meter):
+	case meterIsShort(&meter):
 		base = "5-hour limit"
 	}
 	if strings.EqualFold(provider, "claude") {
-		if family := claudeClaimFamily(name); family != "" {
+		if family := claudeClaimFamily(meter.Name); family != "" {
 			return capitalize(family) + " " + base
 		}
 	}

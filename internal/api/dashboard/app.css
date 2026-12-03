@@ -1046,3 +1046,16 @@ a.pill:hover { filter: brightness(0.96); }
   .tbar .vopts { display: inline-flex; }
   .nav .vrow:hover > a { padding-right: 8px; }
 }
+
+/* ---------- account state, the same on every screen ---------- */
+.st { display: inline-flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; font-size: 13px; white-space: nowrap; }
+.sdot { width: 6px; height: 6px; flex: 0 0 6px; border-radius: 999px; background: var(--chart-other); }
+.sdot.on { background: var(--ok-text); }
+.sdot.idle { background: var(--chart-1); }
+.sdot.part { background: var(--warn); }
+.sdot.out, .sdot.off { background: none; box-shadow: inset 0 0 0 1px var(--icon); }
+.chips { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+.pill.chip { cursor: pointer; }
+.pill.chip:hover { color: var(--fg); }
+.pill.chip:not(.grey):hover { color: var(--brand); filter: brightness(1.15); }
+.tr.group .c .faint { opacity: .7; }

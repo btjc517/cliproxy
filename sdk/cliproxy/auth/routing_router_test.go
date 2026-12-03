@@ -494,13 +494,16 @@ func TestRoutingDashboardShowsMetersRankingAndShadow(t *testing.T) {
 
 	view := state.Dashboard([]*Auth{seat}, routerTestNow)
 	meters := view.Accounts[seat.ID].Meters
-	if len(meters) != 3 || meters[0].Name != "5h" || meters[1].Name != "7d" || meters[2].Title != "Fable week" {
+	if len(meters) != 3 || meters[0].Name != "7d" || meters[1].Title != "Fable week" || meters[2].Name != "5h" {
 		t.Fatalf("meters = %+v", meters)
 	}
-	if !meters[1].ResetSinceReading || meters[1].Utilization != 0 {
-		t.Fatalf("passed weekly reset should show a fresh week: %+v", meters[1])
+	if meters[0].Role != "week" || meters[1].Role != "fable" || meters[2].Role != "short" {
+		t.Fatalf("roles = %q %q %q", meters[0].Role, meters[1].Role, meters[2].Role)
 	}
-	if view.Mode != "shadow" || len(view.Rankings) != 1 || view.Rankings[0].Candidates[0].AuthID != seat.ID || view.Shadow == nil {
+	if !meters[0].ResetSinceReading || meters[0].Utilization != 0 {
+		t.Fatalf("passed weekly reset should show a fresh week: %+v", meters[0])
+	}
+	if view.Mode != "shadow" || len(view.Rankings) != 2 || view.Rankings[0].Lane != "fable" || view.Rankings[1].Lane != "other" || view.Rankings[0].Candidates[0].AuthID != seat.ID || view.Shadow == nil {
 		t.Fatalf("view = %+v", view)
 	}
 }

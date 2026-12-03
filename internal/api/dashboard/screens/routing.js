@@ -1,9 +1,10 @@
 // Routing: how new sessions pick an account, the queue right now, and the
 // scorer's ranking and shadow comparison when it is on.
 import {
-  S, esc, icon, logo, email, pill, warnState, warnIcon, queue, status, limits, signalLimits, left, plan, planDay, planDaysAway,
-  resetLong, clock, names, table, menu, api, write, meterCell, providerTitle,
+  S, esc, icon, logo, email, pill, warnState, queue, status, limits, plan, planDaysAway,
+  resetLong, clock, names, table, menu, api, write, providerTitle, accounts, lane,
 } from "../core.js";
+import { stateCell, leftCell, resetsAtCell, laneCount, laneSwitch, bindLaneSwitch } from "./acctrow.js";
 
 export const STRATEGIES = {
   "soonest-reset": { a: "Soonest reset first", b: "Uses up the allowance that renews first, so less of it goes to waste." },
@@ -12,42 +13,41 @@ export const STRATEGIES = {
   "weighted-round-robin": { a: "Weighted round robin", b: "Takes turns, giving accounts with a higher weight more sessions." },
 };
 
-// why: the scorer's reason when it leaves a ready account out.
+// The status column says why an account is where it is in the queue. An
+// account that takes sessions has the scorer's reason, if any; one that does
+// not has the same state line as every other screen.
 function statusCell(a, isNext, why) {
-  const st = status(a);
   if (isNext) return pill("Next");
-  if (st.kind === "ready") return a.priority < 0 ? `<span class="muted">Reserve, used once the others run out</span>` : why ? `<span class="muted">${esc(why)}</span>` : "";
-  if (st.kind === "off") return `<span class="muted">Off</span>`;
-  if (st.kind === "usedup") {
+  const st = status(a);
+  if (st.kind === "ready") return st.standby ? `<span class="muted">Reserve, used once the others run out</span>` : why ? `<span class="muted">${esc(why)}</span>` : "";
+  if (st.kind === "usedup" && st.code === "used_up") {
     const p = plan(a);
     const reset = st.until || limits(a).week?.reset;
-    const endsFirst = p.ends && reset && planDaysAway(p.ends) <= Math.ceil((reset - Date.now()) / 864e5);
-    return warnState(endsFirst ? "Used up, plan ends before reset" : "Used up, back " + resetLong(reset));
+    if (p.ends && reset && planDaysAway(p.ends) <= Math.ceil((reset - Date.now()) / 864e5)) return warnState("Used up, plan ends before reset");
   }
-  if (st.kind === "limited") return warnState(st.text);
-  return warnState(st.text + (st.kind === "blocked" ? ", skipped" : ""));
+  return stateCell(a);
 }
 
-function queueRows(provider) {
+function queueRows(provider, hasFable) {
   const q = queue(provider);
   const list = [...q.order, ...q.rest];
   if (!list.length) return [];
   const rows = [{
     group: true,
-    html: `<div class="c" style="width:40px;flex:0 0 40px"></div><div class="c ic" style="width:16px;flex:0 0 16px">${logo(provider)}</div><div class="c g"><span class="ui strong">${providerTitle(provider)}</span><span class="muted">${q.order.length} of ${list.length} available</span></div>`,
+    html: `<div class="c" style="width:40px;flex:0 0 40px"></div><div class="c ic" style="width:16px;flex:0 0 16px">${logo(provider)}</div><div class="c g"><span class="ui strong">${providerTitle(provider)}</span>${laneCount(provider)}</div><div class="c">${laneSwitch(provider)}</div>`,
   }];
   list.forEach((a) => {
     const rank = q.order.indexOf(a);
-    const w = signalLimits(a).week || limits(a).week;
-    const st = status(a);
+    const lim = limits(a);
     rows.push({
       href: "#/accounts/" + encodeURIComponent(a.id),
       cells: [
         rank >= 0 ? `<span class="muted">${rank + 1}</span>` : "",
         "",
         email(a.email),
-        w?.reset ? esc(resetLong(st.kind === "usedup" ? st.until || w.reset : w.reset)) : "",
-        st.kind === "off" || st.kind === "blocked" || st.kind === "error" ? "" : w ? meterCell(st.kind === "usedup" ? 0 : left(w)) : `<span class="muted">No reading</span>`,
+        resetsAtCell(a, lim.week, true),
+        ...(hasFable ? [leftCell(a, lim.fable)] : []),
+        leftCell(a, lim.week),
         statusCell(a, q.next && a.id === q.next.id, q.why[a.id]),
       ],
     });
@@ -73,14 +73,17 @@ function scorer() {
       ? `Runs next to the live router without changing anything. In the last 24 hours it agreed with the live pick on <b class="strong">${agreed} of ${choices}</b> new sessions.`
       : "Runs next to the live router without changing anything. No choices recorded in the last 24 hours: a choice needs two ready accounts.")
     : "Places new sessions. The queue above follows this ranking.";
-  const headroom = Object.entries(R.headroom || {});
+  // The headroom line is kept on the 5-hour window, so it says nothing once
+  // no account has one.
+  const headroom = accounts().some((a) => limits(a).short) ? Object.entries(R.headroom || {}) : [];
   if (headroom.length) lead += ` Keeps ${headroom.map(([a, line]) => `${esc(a)} below <b class="strong">${Math.round(line * 100)}%</b> of its 5-hour window`).join(", ")} while another account has room.`;
 
   const cols = [{ label: "#", w: 40 }, { label: "", w: 16, cls: "ic" }, { label: "Account", w: 280 }, { label: "Why", cls: "why" }];
   let html = `<div class="sec">
     <div class="sech tall"><div class="t"><b>${R.mode === "shadow" ? "Scorer, shadow test" : "Scorer"}</b></div></div>
     <div class="ui muted" style="padding:0 24px 16px;max-width:820px">${lead}</div>`;
-  for (const r of R.rankings || []) {
+  // One ranking per provider: the one for the kind of work the queue shows.
+  for (const r of (R.rankings || []).filter((x) => !x.lane || x.lane === lane(x.provider).key)) {
     const ranked = (r.candidates || []).filter((c) => !c.excluded);
     const excluded = (r.candidates || []).filter((c) => c.excluded);
     const rows = [...ranked, ...excluded].map((c) => ({
@@ -122,8 +125,9 @@ export function view() {
     : `<div class="setrow"><div class="k"><b>Order</b><span>${esc(curInfo.b)}</span></div><div class="v"><button class="btn outline" data-strategy>${esc(curInfo.a)}${icon("chevronUpDown", 14)}</button></div></div>`;
   const queueNote = live ? "Scorer ranking" : mode === "shadow" ? "Live order, " + curInfo.a.toLowerCase() : "";
 
-  const cols = [{ label: "#", w: 40 }, { label: "", w: 16, cls: "ic" }, { label: "Account" }, { label: "Week resets", w: 160 }, { label: "Week left", w: 150 }, { label: "Status", w: 260 }];
-  const rows = [...queueRows("claude"), ...queueRows("codex")];
+  const hasFable = accounts().some((a) => limits(a).fable);
+  const cols = [{ label: "#", w: 40 }, { label: "", w: 16, cls: "ic" }, { label: "Account" }, { label: "Week resets", w: 160 }, ...(hasFable ? [{ label: "Fable left", w: 120 }] : []), { label: "Week left", w: 120 }, { label: "Status", w: 280 }];
+  const rows = [...queueRows("claude", hasFable), ...queueRows("codex", hasFable)];
 
   const html = `
     <div class="bar titled"><span class="title">Routing</span></div>
@@ -144,6 +148,7 @@ export function view() {
   return {
     html,
     mount(root) {
+      bindLaneSwitch(root);
       const pick = root.querySelector("[data-strategy]");
       if (pick) pick.onclick = (e) => menu(e.currentTarget, strategies.map((id) => ({
         a: (STRATEGIES[id] || { a: id }).a, b: (STRATEGIES[id] || {}).b, on: id === cur,

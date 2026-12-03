@@ -342,6 +342,8 @@ func meterTitle(provider string, meter *Meter) string {
 	}
 	base := "window"
 	switch {
+	case meter.Window >= monthWindowMin:
+		base = "month"
 	case meterIsLong(meter):
 		base = "week"
 	case meterIsShort(meter):
