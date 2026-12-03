@@ -60,6 +60,18 @@ function candidateWhy(c) {
   return `<span>${problems}${esc(c.summary || "")}</span>`;
 }
 
+// Why an account takes no new session, in the words its row uses on every
+// other screen. The scorer's own line is kept only when the state has none.
+export function skippedWhy(c, laneKey) {
+  const a = accounts().find((x) => x.id === c.auth_id);
+  if (!a) return candidateWhy(c);
+  const st = status(a, laneKey);
+  if (st.kind === "ready") return `<span>${esc(st.standby ? "Reserve: used when every rotation account is out" : c.summary || "")}</span>`;
+  const back = st.until && !/ until /.test(st.text) ? ", back " + resetLong(st.until) : "";
+  const detail = st.detail && st.detail !== st.text ? " (" + st.detail + ")" : "";
+  return `<span>${esc(st.text + back + detail)}</span>`;
+}
+
 // The scorer: how it would place a new session now, and how its shadow
 // picks compared with the live router's.
 function scorer() {
@@ -91,7 +103,7 @@ function scorer() {
         c.excluded ? `<span class="muted">–</span>` : `<span class="muted">${ranked.indexOf(c) + 1}</span>`,
         logo(r.provider),
         `<span class="${c.excluded ? "muted" : ""} clamp">${esc(nm[c.auth_id] || c.account || c.auth_id)}</span>`,
-        candidateWhy(c),
+        c.excluded ? skippedWhy(c, r.lane || lane(r.provider).key) : candidateWhy(c),
       ],
       cls: c.excluded ? "dim" : "",
     }));

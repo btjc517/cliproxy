@@ -182,6 +182,16 @@ test('the timeline names a held account in the words its row uses', () => {
   assert.equal(holdText(m, now), 'Fable week used up');
 });
 
+test('the scorer list says why an account is skipped in the words its row uses', async () => {
+  const { skippedWhy } = await import('../../internal/api/dashboard/screens/routing.js');
+  pool();
+  const why = (id, key) => text(skippedWhy({ auth_id: id, excluded: true, summary: 'Cooling down until Sun 14:00' }, key));
+  assert.match(why('fableout', 'fable'), /^Fable week used up, back /);
+  assert.match(why('weekout', 'other'), /^Week used up, back /);
+  assert.equal(why('refused', 'fable'), 'Refused by the provider (oauth_not_allowed_for_organization)');
+  assert.equal(why('reserve', 'other'), 'Reserve: used when every rotation account is out');
+});
+
 test('rows keep one order however the proxy lists the accounts', () => {
   pool();
   const ids = (key) => { const q = queue('claude', key); return [...q.order, ...q.rest].map((a) => a.id); };
