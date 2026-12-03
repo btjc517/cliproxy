@@ -300,6 +300,27 @@ func TestFableWorkMovesToTheReserveWhenTheTierAboveIsOutOfFable(t *testing.T) {
 	}
 }
 
+// With sessions not pinned to accounts, the manager must hand the scored
+// selector every tier: it picks the tier itself, and a tier removed before it
+// runs is one it can never move Fable work to.
+func TestManagerHandsTheScoredSelectorEveryTier(t *testing.T) {
+	manager := NewManager(nil, nil, nil)
+	top := routerTestAuth("a-top", "claude", "top@example.com")
+	reserve := routerTestAuth("b-reserve", "claude", "reserve@example.com")
+	reserve.Attributes = map[string]string{"priority": "-1"}
+	auths := []*Auth{top, reserve}
+
+	scored := NewScoredSelector(ScorerConfig{}, newTestRoutingState(routerTestNow))
+	_, forScored, errScored := manager.availableAuthsForSelector(scored, auths, "claude", "claude-fable-5-2", routerTestNow)
+	if errScored != nil || len(forScored) != 2 {
+		t.Fatalf("the scored selector gets %d accounts (%v), want both tiers", len(forScored), errScored)
+	}
+	_, forRoundRobin, errRoundRobin := manager.availableAuthsForSelector(&RoundRobinSelector{}, auths, "claude", "claude-fable-5-2", routerTestNow)
+	if errRoundRobin != nil || len(forRoundRobin) != 1 || forRoundRobin[0].ID != top.ID {
+		t.Fatalf("round robin gets %d accounts (%v), want the top tier only", len(forRoundRobin), errRoundRobin)
+	}
+}
+
 // The router holds a credential per model. One model failing must not close
 // the account for the models it still serves.
 func TestOneModelFailingLeavesTheOthersUsable(t *testing.T) {
