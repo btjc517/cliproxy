@@ -270,3 +270,18 @@ test('the Allowance table keeps Claude and Codex in their own groups, Claude fir
   const solo = panelContext({ key: 'group-test-solo', window: { start: now - HOUR, end: now + 3 * HOUR }, range: null }, { ...accountScope(), ids: ['codex'], shown: accountScope().shown.filter((a) => a.id === 'codex') });
   assert.doesNotMatch(tableHtml({ columns: ['weekLeft', 'nextReset'] }, solo), /data-group=/);
 });
+
+test('the Accounts table fits a 1440px window with every column shown', async () => {
+  // The page gives a table 1198px at 1440 (232px of sidebar and frame). A row
+  // is 48px of padding, a 16px gap between columns, the fixed columns and at
+  // least 160px for the account name. Wider than that scrolls sideways.
+  pool();
+  const { view } = await import('../../internal/api/dashboard/screens/accounts.js');
+  const head = view({}).html.split('class="tr head"')[1].split('</div></div>')[0];
+  const widths = [...head.matchAll(/width:(\d+)px/g)].map((m) => Number(m[1]));
+  const columns = (head.match(/class="c /g) || []).length;
+  const flexible = columns - widths.length;
+  assert.equal(flexible, 1, 'only the account name stretches');
+  const needed = 48 + (columns - 1) * 16 + widths.reduce((a, b) => a + b, 0) + 160;
+  assert.ok(needed <= 1198, `the table needs ${needed}px`);
+});

@@ -23,7 +23,7 @@ export function accountBadge(a, next) {
 
 export function planCell(a) {
   const p = plan(a);
-  if (p.ended) return `<span class="muted">${state(a).code === "no_plan" ? "Cancelled" : "Cancelled, still paid up"}</span>`;
+  if (p.ended) return `<span class="muted" title="${state(a).code === "no_plan" ? "The provider reports this subscription as cancelled" : "Cancelled at the provider, and still inside the time already paid for"}">Cancelled</span>`;
   if (p.ends) return warnState("Ends " + planDay(p.ends), "sm");
   if (p.renews) return esc(planDay(p.renews));
   return `<span class="muted">–</span>`;
@@ -37,7 +37,7 @@ export function view(ctx) {
     weekResets: false,
     empty: "No accounts signed in yet.",
     extra: [
-      { label: "Plan renews", w: 104, cell: planCell },
+      { label: "Plan renews", w: 96, cell: planCell },
       { label: "Mode", w: 104, cls: "modecol", cell: (a) => `<button class="select" data-mode="${esc(a.id)}">${esc(modeTitle(a.mode))}${icon("chevronUpDown", 12)}</button>` },
       { label: "", w: 20, cell: (a) => `<button class="iconbtn" data-more="${esc(a.id)}" aria-label="More" style="width:20px;height:20px">${icon("more")}</button>` },
     ],

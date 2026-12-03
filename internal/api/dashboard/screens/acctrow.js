@@ -117,15 +117,17 @@ export function accountsTable(keep, { extra = [], reauth = false, weekResets = t
   // A column for a limit only when some account has that limit.
   const hasFable = shown.some((a) => lims.get(a.id).fable);
   const hasShort = shown.some((a) => lims.get(a.id).short);
+  // Widths are what each column holds, no more: with every column shown the
+  // table must still fit a 1440px window without scrolling sideways.
   const cols = [
     { label: "", w: 16, cls: "ic" },
     { label: "Account" },
     { label: "Now", w: 232 },
-    ...(hasFable ? [{ label: "Fable left", w: 116 }] : []),
-    { label: "Week left", w: 116 },
+    ...(hasFable ? [{ label: "Fable left", w: 104 }] : []),
+    { label: "Week left", w: 104 },
     ...(weekResets ? [{ label: "Week resets", w: 96 }] : []),
-    ...(hasShort ? [{ label: "5 hours left", w: 116 }] : []),
-    { label: "Resets to use", w: 176 },
+    ...(hasShort ? [{ label: "5 hours left", w: 104 }] : []),
+    { label: "Resets to use", w: 148 },
     ...extra.map(({ label, w, r, cls }) => ({ label, w, r, cls })),
   ];
   const rows = [];

@@ -26,7 +26,7 @@ func (p PlanFacts) Active() bool {
 // Ended reports whether the provider says the subscription is over: cancelled
 // and past its paid time, or lapsed. A plan cancelled but still inside the
 // time already paid for keeps answering, so Ended alone never takes an
-// account out of use: see accountRouting.refusedReason.
+// account out of use: see accountRouting.noPlan.
 func (p PlanFacts) Ended() bool {
 	switch strings.ToLower(strings.TrimSpace(p.Status)) {
 	case "canceled", "cancelled", "expired", "ended", "inactive":

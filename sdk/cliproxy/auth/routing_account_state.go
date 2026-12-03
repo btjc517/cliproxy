@@ -197,7 +197,7 @@ func accountState(auth *Auth, account *accountRouting, lanes []routeLane, scored
 		if _, refused := account.refusedReason(now); refused {
 			blocked = true
 			state.Code, state.Text, state.Detail = AccountStateRefused, "Refused by the provider", account.Health.LastFailureCode
-			if account.planEnded() {
+			if account.noPlan() {
 				state.Code, state.Text = AccountStateNoPlan, account.Plan.EndedText()
 				state.Detail = "The provider reports this subscription as " + strings.ToLower(strings.TrimSpace(account.Plan.Status)) + " and turns its sign-in away"
 			}
