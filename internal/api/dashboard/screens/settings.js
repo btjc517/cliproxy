@@ -1,5 +1,5 @@
 // Settings: connection details, display, and the management key on this device.
-import { S, esc, icon, seg, theme, setTheme, askKey, setKey, toast } from "../core.js";
+import { S, esc, icon, seg, theme, setTheme, askKey, setKey, keyHome, toast } from "../core.js";
 
 export function view() {
   const server = S.data?.server || {};
@@ -25,8 +25,8 @@ export function view() {
       </div>
       <div class="setgrp">
         <h3>Management key</h3>
-        <div class="setrow"><div class="k"><b>Changes on this device</b><span>Needed to change routing, account modes and sign-ins. Viewing needs no key.</span></div>
-          <div class="v">${S.key ? `<span class="muted">Saved on this device</span><button class="btn" data-forget>Forget</button>` : `<button class="btn" data-key>${icon("key", 14, "var(--fg)")}Enter key</button>`}</div></div>
+        <div class="setrow"><div class="k"><b>Changes in this browser</b><span>Needed to change routing, account modes and sign-ins. ${esc(keyHome())} Viewing needs no key.</span></div>
+          <div class="v">${S.key ? `<span class="muted">Saved in this browser</span><button class="btn" data-forget>Forget</button>` : `<button class="btn" data-key>${icon("key", 14, "var(--fg)")}Enter key</button>`}</div></div>
       </div>
     </div>`;
   return {

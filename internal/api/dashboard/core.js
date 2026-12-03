@@ -1134,15 +1134,20 @@ export function toast(msg, err = false) {
   setTimeout(() => t.remove(), err ? 6000 : 2500);
 }
 
-// Asks for the management key once per device; resolves "" when cancelled.
+// Where the management key is kept, in words for the person who has to find it.
+export function keyHome() {
+  return `It is kept on ${S.data?.server?.host || "the proxy's machine"}, in the proxy's secrets folder, in the file mgmt-key.`;
+}
+
+// Asks for the management key once per browser; resolves "" when cancelled.
 export function askKey() {
   return new Promise((resolve) => {
     const scrim = document.createElement("div");
     scrim.className = "scrim";
     const box = document.createElement("div");
     box.className = "menu";
-    box.style.cssText = "width:340px;left:50%;top:30%;transform:translateX(-50%);padding:16px;gap:12px";
-    box.innerHTML = `<div class="ui strong">Management key</div><div class="muted">Needed once on this device to change routing, account modes and sign-ins. Viewing needs no key.</div><input class="input" type="password" autocomplete="off" placeholder="Paste the key"><div class="row gap8 right" style="justify-content:flex-end"><button class="btn" data-x>Cancel</button><button class="btn primary" data-ok>Save</button></div>`;
+    box.style.cssText = "width:400px;left:50%;top:30%;transform:translateX(-50%);padding:16px;gap:12px";
+    box.innerHTML = `<div class="ui strong">Unlock changes in this browser</div><div class="muted">Sign-ins, routing and account modes are protected by the proxy's management key, and this browser has not saved it yet. ${esc(keyHome())} Viewing needs no key.</div><input class="input" type="password" autocomplete="off" placeholder="Paste the management key" aria-label="Management key"><div class="row gap8 right" style="justify-content:flex-end"><button class="btn" data-x>Cancel</button><button class="btn primary" data-ok>Unlock</button></div>`;
     document.body.append(scrim, box);
     S.hold++;
     const input = box.querySelector("input");
