@@ -884,7 +884,10 @@ export function status(acct, key) {
   const kind = KIND[s.code] || "ready";
   const resting = (text, until) => (text === "Resting" && until ? "Resting until " + clock(until) : text);
   const base = { kind, code: s.code, text: resting(s.text, s.until), detail: s.detail, until: s.until, usable: s.usable };
-  if (kind !== "ready") return base;
+  // Off, sign-in, refused and error stop every kind of work alike. Used up
+  // and resting are per kind of work: each lane has its own limit and its
+  // own time back, so the lane says it.
+  if (kind !== "ready" && s.code !== "used_up" && s.code !== "resting") return base;
   const l = laneState(acct, key);
   if (l && !l.usable) return { ...base, kind: l.reason === "Error" ? "error" : /^(Resting|Unavailable)/.test(l.reason) ? "limited" : "usedup", text: resting(l.reason, l.until), until: l.until, lane: l.key };
   return { ...base, standby: !!l?.standby };

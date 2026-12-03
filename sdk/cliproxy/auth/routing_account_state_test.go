@@ -317,6 +317,27 @@ func TestOneModelFailingLeavesTheOthersUsable(t *testing.T) {
 	}
 }
 
+// An account out of everything is back when its first kind of work opens. The
+// account says that time, and each kind of work says its own.
+func TestUsedUpAccountIsBackWhenItsFirstLaneOpens(t *testing.T) {
+	state := newTestRoutingState(routerTestNow)
+	friday, sunday := routerTestNow.Add(24*time.Hour), routerTestNow.Add(72*time.Hour)
+	setMeter(state, "a", "claude", Meter{Name: "7d", Utilization: 1, ResetAt: friday, Models: []string{"claude-opus-5-5", "claude-fable-5-2"}})
+	setMeter(state, "a", "claude", Meter{Name: "7d_oi", Utilization: 1, ResetAt: sunday, Models: []string{"claude-fable-5-2"}})
+	auth := routerTestAuth("a", "claude", "one@example.com")
+
+	got := state.Dashboard([]*Auth{auth}, routerTestNow).Accounts[auth.ID].State
+	if got.Code != AccountStateUsedUp || got.Text != "Week used up" || !got.Until.Equal(friday) {
+		t.Fatalf("state = %+v, want week used up until the week resets", got)
+	}
+	if fable := got.Lanes[0]; fable.Reason != "Fable week used up" || !fable.Until.Equal(sunday) {
+		t.Fatalf("Fable = %+v, want out until the Fable week resets", fable)
+	}
+	if other := got.Lanes[1]; other.Reason != "Week used up" || !other.Until.Equal(friday) {
+		t.Fatalf("other models = %+v, want out until the week resets", other)
+	}
+}
+
 // Each limit says for itself whether the router counts it as used up, so a
 // spent 5-hour window is never shown as a spent week.
 func TestEachMeterSaysWhetherItIsSpent(t *testing.T) {

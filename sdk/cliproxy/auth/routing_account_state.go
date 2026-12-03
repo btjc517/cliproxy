@@ -225,14 +225,15 @@ func accountState(auth *Auth, account *accountRouting, lanes []routeLane, now ti
 	state.Code, state.Text = AccountStateReady, "Ready"
 	if !state.Usable && len(state.Lanes) > 0 {
 		// Every kind of work is out, each for its own reason: say the one
-		// that ends last, since that is when the account is back.
-		last := 0
+		// that opens first, since that is when the account takes work again.
+		first := 0
 		for index := range state.Lanes {
-			if state.Lanes[index].Until.After(state.Lanes[last].Until) {
-				last = index
+			until, best := state.Lanes[index].Until, state.Lanes[first].Until
+			if !until.IsZero() && (best.IsZero() || until.Before(best)) {
+				first = index
 			}
 		}
-		state.Code, state.Text, state.Until = codes[last], state.Lanes[last].Reason, state.Lanes[last].Until
+		state.Code, state.Text, state.Until = codes[first], state.Lanes[first].Reason, state.Lanes[first].Until
 		if state.Code == AccountStateError {
 			state.Detail = strings.TrimSpace(auth.StatusMessage)
 		}
@@ -269,7 +270,8 @@ func laneBlock(auth *Auth, provider string, account *accountRouting, model strin
 	return "", "", time.Time{}
 }
 
-// laneMeterSpent returns a used-up window that a request for model draws on.
+// laneMeterSpent returns a used-up window that a request for model draws on:
+// the one that resets last, and of two that reset together the shared one.
 func laneMeterSpent(provider string, account *accountRouting, model string, now time.Time) (Meter, bool) {
 	var out Meter
 	found := false
@@ -277,7 +279,13 @@ func laneMeterSpent(provider string, account *accountRouting, model string, now 
 		if !meterAppliesToModel(provider, meter, model) {
 			continue
 		}
-		if effective, spent := meterSpent(*meter, now); spent && (!found || effective.ResetAt.After(out.ResetAt)) {
+		effective, spent := meterSpent(*meter, now)
+		if !spent {
+			continue
+		}
+		later := effective.ResetAt.After(out.ResetAt)
+		shared := effective.ResetAt.Equal(out.ResetAt) && isSharedMeterName(effective.Name) && !isSharedMeterName(out.Name)
+		if !found || later || shared {
 			out, found = effective, true
 		}
 	}
