@@ -171,6 +171,19 @@ test('every reset an account holds is named and usable from its row', () => {
   assert.match(accountsTable(new Set(['fableout'])).html, />2 Fable resets</);
 });
 
+test('rows keep one order however the proxy lists the accounts', () => {
+  pool();
+  const ids = (key) => { const q = queue('claude', key); return [...q.order, ...q.rest].map((a) => a.id); };
+  const fable = ids('fable'), other = ids('other');
+  // Fable: the working account, the reserve that is out of Fable, the ones
+  // back on a known day, then the one that needs someone.
+  assert.equal(fable[0], 'ready');
+  assert.equal(fable.at(-1), 'refused');
+  S.data.accounts.reverse();
+  assert.deepEqual(ids('fable'), fable);
+  assert.deepEqual(ids('other'), other);
+});
+
 test('a limit is drawn as used up only when the proxy says that limit is spent', () => {
   // A spent 5-hour window with most of the week left: the account is used
   // up, and it is the 5-hour limit that says so, never the week.

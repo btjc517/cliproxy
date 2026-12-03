@@ -899,6 +899,22 @@ export function status(acct, key) {
 // priority tier among ready accounts, unobserved accounts first, then the
 // earliest weekly reset. It reads the quota headers, not the router meters,
 // so this does too.
+// The accounts no new session goes to, in an order that does not depend on
+// the order the proxy lists them in: waiting in reserve, then back soonest,
+// then the ones that need someone (sign-in, refused, error), then off.
+const REST_RANK = { ready: 0, usedup: 1, limited: 1, error: 2, blocked: 2, off: 3 };
+function restOrder(list, want) {
+  const at = new Map(list.map((a) => [a.id, status(a, want)]));
+  return list.slice().sort((a, b) => {
+    const sa = at.get(a.id), sb = at.get(b.id);
+    const ra = REST_RANK[sa.kind] ?? 1, rb = REST_RANK[sb.kind] ?? 1;
+    if (ra !== rb) return ra - rb;
+    const ua = sa.until || Infinity, ub = sb.until || Infinity;
+    if (ua !== ub) return ua - ub;
+    return String(a.email).localeCompare(String(b.email)) || String(a.id).localeCompare(String(b.id));
+  });
+}
+
 export function queue(provider, key) {
   const list = accounts().filter((a) => a.provider === provider);
   const R = S.data?.router || {};
@@ -910,7 +926,7 @@ export function queue(provider, key) {
     const cands = ranking.candidates || [];
     const order = cands.filter((c) => !c.excluded && byId.has(c.auth_id)).map((c) => byId.get(c.auth_id));
     const why = Object.fromEntries(cands.filter((c) => c.excluded).map((c) => [c.auth_id, c.summary || ""]));
-    return { order, rest: list.filter((a) => !order.includes(a)), next: order[0] || null, scored: true, why };
+    return { order, rest: restOrder(list.filter((a) => !order.includes(a)), want), next: order[0] || null, scored: true, why };
   }
   const ready = list.filter((a) => status(a, want).kind === "ready");
   const order = ready.slice().sort((a, b) => {
@@ -920,7 +936,7 @@ export function queue(provider, key) {
     if (ra !== rb) return ra - rb;
     return String(a.id).localeCompare(String(b.id));
   });
-  const rest = list.filter((a) => !ready.includes(a));
+  const rest = restOrder(list.filter((a) => !ready.includes(a)), want);
   return { order, rest, next: order.find((a) => a.priority >= 0) || order[0] || null, scored: false, why: {} };
 }
 
