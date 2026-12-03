@@ -7,14 +7,14 @@ import {
 } from "../core.js";
 import { accountColor, readAt } from "./common.js";
 import { accountPicker, bindAccountPicker } from "./account-picker.js";
-import { pctRate, allowanceRange, resetsUntil } from "./burn.js";
+import { pctRate, allowanceRange, resetsUntil, hasAllowance, blockedText } from "./burn.js";
 import { PANELS, panelHtml, buildPanel, panelContext, snapGrid, allowanceLines, leftAt, availability, loadSelection } from "./panels.js";
 import { usageFigures, perfFigures, historyBefore } from "./series.js";
 import { DAY, timeState, forgetTime, bindTime, windowText, selectionLabel, backToNow, zoomHint, endText, dayText } from "./timeaxis.js";
 import { V, COLUMN_IDS, findView, defaultId, sameView, viewWindow, hasForecast, loadViews, changedFields } from "./views.js";
 import { openDisplay, displayOpen, startRename, renameBox, mountRename, setDefaultView, saveDraft, newViewDialog, viewMenu } from "./viewmenus.js";
 import { region, kept } from "../paint.js";
-import { resetTable, resetTag, suggestions } from "./resets.js";
+import { resetTable, resetTag, suggestions, bindResetChips } from "./resets.js";
 
 const KEY = "tv";
 const copy = (v) => JSON.parse(JSON.stringify(v));
@@ -93,7 +93,8 @@ const showsPercentiles = (v) => v.panels.some((p) => PCT_PANELS.includes(p.type)
 // ---------- the table ----------
 
 const resetName = (t, now) => (t - now < 6 * DAY ? `${day(t).split(" ")[0]} ${clock(t)}` : `${dayText(t, now)} ${clock(t)}`);
-const ALLOWANCE_COLS = ["weekLeft", "shortLeft", "shortReset", "perDay", "heading", "nextReset"];
+const ALLOWANCE_COLS = ["weekLeft", "fableLeft", "shortLeft", "shortReset", "perDay", "heading", "nextReset"];
+const SHORT_COLS = ["shortLeft", "shortReset"];
 const USAGE_COLS = ["tokens", "requests", "input", "cacheWrite", "cacheRead", "output", "cost", "cacheReuse"];
 const PERF_COLS = ["requests", "ttft50", "ttft90", "throughput", "failures", "failovers"];
 // Facts about the account itself, the same whatever window or range is set.
@@ -102,6 +103,7 @@ const PLAN_COLS = ["nextBill", "resets"];
 // Column labels and widths from the Paper boards. r: right-aligned.
 export const COLUMNS = {
   weekLeft: { label: "Week left", w: 120 },
+  fableLeft: { label: "Fable left", w: 120 },
   shortLeft: { label: "5h left", w: 120 },
   shortReset: { label: "5h resets", w: 190 },
   perDay: { label: "Use per day", w: 140 },
@@ -192,7 +194,11 @@ export function allowanceOrder(shown, weeks, shorts) {
 // accounts row under usage columns and the local logs before per-account data.
 export function tableHtml(view, ctx) {
   // Columns in their fixed order, so each group's columns sit together.
-  const cols = COLUMN_IDS.filter((c) => view.columns.includes(c) && COLUMNS[c]);
+  // The limit columns follow the limits the accounts have, whatever the view
+  // lists: the 5-hour ones go when no account has a 5-hour limit, and Fable
+  // sits beside the week when one has a Fable allowance.
+  const want = COLUMN_IDS.filter((c) => view.columns.includes(c) && COLUMNS[c] && (!SHORT_COLS.includes(c) || hasAllowance("5h")));
+  const cols = want.flatMap((c) => (c === "weekLeft" && hasAllowance("fable") ? [c, "fableLeft"] : [c]));
   if (!cols.length) return "";
   const now = ctx.now, r = ctx.range;
   const from = r ? r.start : ctx.window.start;
@@ -218,6 +224,7 @@ export function tableHtml(view, ctx) {
   const sums = usageFigures(sd, sc.ids, now);
   const lines = new Map(allowanceLines(sc.ids, true, now).map((l) => [l.id, l]));
   const shorts = new Map(allowanceLines(sc.ids, false, now).map((l) => [l.id, l]));
+  const fables = new Map(allowanceLines(sc.ids, "fable", now).map((l) => [l.id, l]));
   const deadNow = availability(sc.ids, { start: now - 1, end: now + 30 * DAY }, now).filter((p) => p.at(now) === 0)
     .map((p) => { const back = p.segs.find((s) => s.from > now && s.n > 0)?.from; return [p.provider, `no ${providerTitle(p.provider)} allowance${back ? " until " + resetName(back, now) : ""}`]; });
   const deadText = new Map(deadNow);
@@ -246,7 +253,7 @@ export function tableHtml(view, ctx) {
   const allowCell = (l, c) => {
     const field = (html) => cell(c.w, html, c.r, c.cls, c.label);
     if (!l) return field(dash);
-    if (c.id === "shortLeft") return field(meter(l.tr.leftNow, l.color));
+    if (c.id === "shortLeft" || c.id === "fableLeft") return field(meter(l.tr.leftNow, l.color));
     if (c.id === "shortReset") return field(l.tr.blockedByWeek ? `<span class="muted">Weekly limit used up</span>` : l.tr.reset > now ? esc(fullTime(l.tr.reset)) : dash);
     if (c.id === "weekLeft") return field(meter(l.tr.usedUp ? 0 : l.tr.leftNow, l.color));
     if (c.id === "perDay") return field(l.tr.rate == null ? dash : esc(pctRate(l.tr.rate * 24)));
@@ -292,9 +299,13 @@ export function tableHtml(view, ctx) {
     const short = hasAllow ? shorts.get(a.id) : null;
     const pv = perfCols.length ? perfVals({ some: false, prov: a.id, ids: [a.id] }) : null;
     const msgs = {};
-    if (hasAllow && !l && !short) msgs.allow = "No allowance reading yet";
+    // An account that cannot be used says why across its allowance columns:
+    // its last reading is not allowance anyone can use.
+    const blocked = hasAllow ? blockedText(a.id) : "";
+    if (blocked) msgs.allow = warnState(blocked);
+    else if (hasAllow && !l && !short) msgs.allow = "No allowance reading yet";
     if (pv?.none) { const extra = deadText.get(a.provider); msgs.perf = `No requests${extra ? ", " + esc(extra) : ""}`; }
-    const html = cellsFor(msgs, (c, g) => (g === "allow" ? allowCell(c.id === "shortLeft" || c.id === "shortReset" ? short : l, c) : g === "plan" ? planCell(a, c) : g === "perf" ? perfCell(c, pv) : usageCell(c, sums?.per[a.id])));
+    const html = cellsFor(msgs, (c, g) => (g === "allow" ? allowCell(c.id === "shortLeft" || c.id === "shortReset" ? short : c.id === "fableLeft" ? fables.get(a.id) : l, c) : g === "plan" ? planCell(a, c) : g === "perf" ? perfCell(c, pv) : usageCell(c, sums?.per[a.id])));
     return `<div class="tr row" data-row-acct="${esc(a.id)}">${acctCell(a, acctW)}${html}</div>`;
   });
   // An All accounts row under usage and performance columns, never under allowance.
@@ -314,7 +325,7 @@ export function tableHtml(view, ctx) {
     }
   }
   if (!sc.shown.length) rows.push(`<div class="empty">No accounts picked.</div>`);
-  const weights = { weekLeft: .85, shortLeft: .85, shortReset: 1.2, perDay: .75, heading: 2, nextReset: 1.2, nextBill: 1.2, resets: .8, leftAt: 1, usedIn: 1, resetsIn: 3 };
+  const weights = { weekLeft: .85, fableLeft: .85, shortLeft: .85, shortReset: 1.2, perDay: .75, heading: 2, nextReset: 1.2, nextBill: 1.2, resets: .8, leftAt: 1, usedIn: 1, resetsIn: 3 };
   const grid = compact ? ` style="--table-columns:minmax(0,2.4fr) ${shownCols.map((c) => `minmax(0,${weights[c.id] || 1}fr)`).join(" ")}"` : "";
   return `<div class="ttbl${compact ? " compact" : ""}" role="table"${grid}>${head}${rows.join("")}</div>`;
 }
@@ -402,6 +413,7 @@ export function view(ctx) {
         },
       });
       built.forEach((b) => b.mount?.(root, setWindow));
+      bindResetChips(root);
       resets.mount(root);
       tele.querySelectorAll("[data-opt]").forEach((b) => {
         b.onclick = () => edit(v.id, (d) => { const p = d.panels[Number(b.dataset.opt)]; if (p) p.options = { ...p.options, [b.dataset.key]: b.dataset.val }; });

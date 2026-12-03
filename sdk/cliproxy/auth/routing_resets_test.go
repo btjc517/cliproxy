@@ -255,7 +255,7 @@ func TestResetKindIsReadFromWhatItClears(t *testing.T) {
 		{"codex", []string{"primary"}, "session", "5-hour reset"},
 		{"claude", nil, "other", "Usage reset"},
 	} {
-		kind, title := resetKind(tc.provider, ResetGrant{Clears: tc.clears})
+		kind, title := resetKind(tc.provider, ResetGrant{Clears: tc.clears}, nil)
 		if kind != tc.kind || title != tc.title {
 			t.Fatalf("%s %v: kind %q title %q, want %q %q", tc.provider, tc.clears, kind, title, tc.kind, tc.title)
 		}

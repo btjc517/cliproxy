@@ -619,6 +619,11 @@ func (m *Manager) availableAuthsForRouteModelWithPriorityMode(auths []*Auth, pro
 // or scheduler additionally receives lower priority tiers.
 func (m *Manager) availableAuthsForSelector(selector Selector, auths []*Auth, provider, routeModel string, now time.Time) (priorityAuths, selectorAuths []*Auth, err error) {
 	_, sessionAffinity := selector.(*SessionAffinitySelector)
+	// The scored selector picks its tier itself, by the model's own allowance,
+	// so it sees every tier, as the session-affinity wrapper does.
+	if _, scored := selector.(*ScoredSelector); scored {
+		sessionAffinity = true
+	}
 	schedulerAcross := m.pluginSchedulerWantsAcrossPrioritiesLocked()
 
 	if !sessionAffinity && !schedulerAcross {

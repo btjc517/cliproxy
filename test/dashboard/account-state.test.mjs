@@ -1,0 +1,221 @@
+// Every screen answers "what can this account do now" from one place: the
+// state the proxy sends. These tests pin that the screens agree with it and
+// with each other, using a reading shaped like the live pool on 3 Dec 2026,
+// when four screens showed four different counts of working accounts.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.window = { addEventListener() {}, dispatchEvent() {} };
+const { S, state, status, limits, lanes, lane, queue, left } = await import('../../internal/api/dashboard/core.js');
+const { accountsTable, stateCell, leftCell } = await import('../../internal/api/dashboard/screens/acctrow.js');
+const { model, available, holdText } = await import('../../internal/api/dashboard/screens/timeline.js');
+const { availability, allowanceLines, leftAt, buildPanel, panelContext } = await import('../../internal/api/dashboard/screens/panels.js');
+const { tableHtml } = await import('../../internal/api/dashboard/screens/telemetry.js');
+const { accountScope } = await import('../../internal/api/dashboard/core.js');
+
+const HOUR = 3600e3, DAY = 24 * HOUR;
+const now = Date.now();
+const iso = (t) => new Date(t).toISOString();
+const text = (html) => html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+
+const meter = (name, role, used, extra = {}) => ({ name, role, title: role === 'fable' ? 'Fable week' : role === 'short' ? '5-hour window' : 'week',
+  utilization: used, reset_at: iso(now + 3 * DAY), window_seconds: role === 'short' ? 18000 : 604800, long: role !== 'short', observed_at: iso(now - 60e3), ...extra });
+const series = (role, used, lastAt = now) => ({ name: role === 'fable' ? '7d_oi' : '7d', role, long: true, start: iso(now - 4 * HOUR), step_seconds: 1800,
+  window_seconds: 604800, used: Array(9).fill(Math.round(used * 1000)), utilization: used, reset_at: iso(now + 3 * DAY), first_at: iso(now - 4 * HOUR),
+  last_at: iso(lastAt), burned: 0, burned_since: iso(now - DAY), burn_per_hour: 0 });
+const laneOf = (key, usable, leftShare, extra = {}) => ({ key, title: key === 'fable' ? 'Fable' : key === 'other' ? 'Other models' : '', usable, left: leftShare, meter: key === 'fable' ? '7d_oi' : '7d', reset_at: iso(now + 3 * DAY), ...extra });
+
+// Five Claude accounts and one Codex account, as the proxy would report them.
+function pool() {
+  const fableBack = iso(now + 3 * DAY);
+  const accounts = {
+    ready: { state: { code: 'ready', text: 'Ready', usable: true, lanes: [laneOf('fable', true, 0.44), laneOf('other', true, 0.54)] },
+      meters: [meter('7d', 'week', 0.46), meter('7d_oi', 'fable', 0.56)], active_sessions: 7 },
+    fableout: { state: { code: 'ready', text: 'Ready', usable: true, lanes: [laneOf('fable', false, 0.02, { reason: 'Fable week used up', until: fableBack }), laneOf('other', true, 0.31)] },
+      meters: [meter('7d', 'week', 0.69), meter('7d_oi', 'fable', 0.98)], active_sessions: 6,
+      resets: [{ id: 'f', title: 'Fable reset', left: 1, total: 1, usable_now: true, clears_titles: ['Fable week'], advice: { action: 'hold', reason: 'Another account has Fable left' } },
+        { id: 'w', title: 'Full reset', left: 1, total: 1, usable_now: true, clears_titles: ['week', 'Fable week'], advice: { action: 'hold', reason: 'Another account has Fable left' } }] },
+    weekout: { state: { code: 'used_up', text: 'Week used up', usable: false, until: fableBack, lanes: [laneOf('fable', false, 0, { reason: 'Week used up', until: fableBack }), laneOf('other', false, 0, { reason: 'Week used up', until: fableBack })] },
+      meters: [meter('7d', 'week', 1), meter('7d_oi', 'fable', 1)] },
+    // The provider refuses this one. Its last reading is a week old and its
+    // window has reset since, so the meters read as a fresh, full week.
+    refused: { state: { code: 'refused', text: 'Refused by the provider', detail: 'oauth_not_allowed_for_organization', usable: false, lanes: [laneOf('fable', false, 1, { reason: 'Refused by the provider' }), laneOf('other', false, 1, { reason: 'Refused by the provider' })] },
+      meters: [meter('7d', 'week', 0, { reset_since_reading: true, observed_at: iso(now - 6 * DAY) }), meter('7d_oi', 'fable', 0, { reset_since_reading: true, observed_at: iso(now - 6 * DAY) })] },
+    reserve: { state: { code: 'reserve', text: 'Reserve', usable: true, lanes: [laneOf('fable', false, 0, { reason: 'Fable week used up', until: fableBack }), laneOf('other', true, 0.04, { standby: true })] },
+      meters: [meter('7d', 'week', 0.96), meter('7d_oi', 'fable', 1)] },
+    // Codex calls its week "primary". The proxy says it is the week.
+    codex: { state: { code: 'ready', text: 'Ready', usable: true, lanes: [{ key: 'all', usable: true, left: 0.9, meter: 'primary', reset_at: iso(now + 5 * DAY) }] },
+      meters: [{ ...meter('primary', 'week', 0.1), title: 'week' }] },
+  };
+  S.data = {
+    accounts: [...['ready', 'fableout', 'weekout', 'refused', 'reserve'].map((id) => ({ id, provider: 'claude', email: id + '@example.test', priority: id === 'reserve' ? -1 : 0 })),
+      { id: 'codex', provider: 'codex', email: 'codex@example.test' }],
+    router: {
+      mode: 'live', accounts,
+      lanes: [{ provider: 'claude', key: 'fable', title: 'Fable', model: 'claude-fable-5-2', usable: 1, total: 5, next: 'ready' },
+        { provider: 'claude', key: 'other', title: 'Other models', model: 'claude-opus-5-5', usable: 3, total: 5, next: 'fableout' },
+        { provider: 'codex', key: 'all', usable: 1, total: 1, next: 'codex' }],
+      rankings: [
+        { provider: 'claude', lane: 'fable', candidates: [{ auth_id: 'ready' }, ...['fableout', 'refused', 'reserve', 'weekout'].map((id) => ({ auth_id: id, excluded: true, summary: 'Out' }))] },
+        { provider: 'claude', lane: 'other', candidates: [{ auth_id: 'fableout' }, { auth_id: 'ready' }, ...['refused', 'reserve', 'weekout'].map((id) => ({ auth_id: id, excluded: true, summary: 'Out' }))] },
+        { provider: 'codex', lane: 'all', candidates: [{ auth_id: 'codex' }] },
+      ],
+    },
+    allowance: {
+      ready: [series('week', 0.46), series('fable', 0.56)], fableout: [series('week', 0.69), series('fable', 0.98)],
+      weekout: [series('week', 1), series('fable', 1)], refused: [series('week', 0, now - 6 * DAY), series('fable', 0, now - 6 * DAY)],
+      reserve: [series('week', 0.96), series('fable', 1)], codex: [{ ...series('week', 0.1), name: 'primary' }],
+    },
+    summary: {},
+  };
+  S.readAt = now;
+}
+const acct = (id) => S.data.accounts.map((a) => ({ ...a, mode: 'rotation' })).find((a) => a.id === id);
+
+test('limits are sorted by what they are, not by the provider\'s name for them', () => {
+  pool();
+  const codex = limits(acct('codex'));
+  assert.equal(Math.round(left(codex.week)), 90, 'a week-long Codex "primary" window is the week');
+  assert.equal(codex.short, null, 'and there is no 5-hour limit to show');
+  const claude = limits(acct('fableout'));
+  assert.equal(Math.round(left(claude.fable)), 2);
+  assert.equal(Math.round(left(claude.week)), 31);
+  // A reading with no role, such as an older proxy's, is sorted by its length.
+  S.data.router.accounts.codex.meters = [{ name: 'primary', title: 'week', utilization: 0.1, long: true, window_seconds: 604800, reset_at: iso(now + DAY) }];
+  assert.equal(Math.round(left(limits(acct('codex')).week)), 90);
+  assert.equal(limits(acct('codex')).short, null);
+});
+
+test('one count of working accounts, the same on every screen', () => {
+  pool();
+  assert.equal(lane('claude').key, 'fable', 'Claude is shown through Fable first');
+  const fableCount = lanes('claude')[0].usable;
+  assert.equal(fableCount, 1);
+  // The proxy's own states add up to its count.
+  const claude = S.data.accounts.filter((a) => a.provider === 'claude');
+  assert.equal(claude.filter((a) => state(a).lanes[0].usable).length, fableCount);
+  // The Overview and Accounts table says it in its group row.
+  const tbl = accountsTable(new Set(S.data.accounts.map((a) => a.id)));
+  assert.match(text(tbl.html), /Claude 1 of 5 working for Fable 3 of 5 for other models/);
+  assert.match(text(tbl.html), /Codex 1 of 1 working/);
+  // The queue places sessions on exactly that many accounts.
+  assert.equal(queue('claude').order.length, fableCount);
+  assert.equal(queue('claude').next.id, 'ready', 'the next Fable session goes to the account with Fable left');
+  // The forecast (Overview timeline, Available accounts panel) starts from it.
+  const fr = { start: now - DAY, end: now + 7 * DAY };
+  const models = claude.map((a) => model({ ...a, mode: 'rotation' }, now, fr));
+  assert.equal(models.filter((m) => available(m, now, now)).length, fableCount);
+  const rows = availability(S.data.accounts.map((a) => a.id), { start: now - DAY, end: now + DAY }, now);
+  assert.equal(rows.find((r) => r.provider === 'claude').at(now), fableCount);
+  assert.equal(rows.find((r) => r.provider === 'codex').at(now), 1);
+});
+
+test('an account out of Fable is not shown as ready for it', () => {
+  pool();
+  const a = acct('fableout');
+  assert.equal(status(a).kind, 'usedup');
+  assert.equal(status(a).text, 'Fable week used up');
+  assert.equal(status(a, 'other').kind, 'ready', 'it still serves other models');
+  assert.match(text(stateCell(a)), /^Fable week used up · back /);
+  const tbl = text(accountsTable(new Set(['fableout'])).html);
+  assert.match(tbl, /Fable left Week left/, 'both limits have a column');
+  assert.match(tbl, /2% 31%/, 'Fable left, then week left');
+});
+
+test('an account the provider refuses is never drawn as allowance to use', () => {
+  pool();
+  const a = acct('refused');
+  assert.equal(state(a).usable, false);
+  assert.match(text(stateCell(a)), /^Refused by the provider$/);
+  assert.equal(text(leftCell(a, limits(a).week)), '–', 'no bar: its last reading says nothing about now');
+  // The chart ends its line at the last reading: nothing now, no forecast.
+  const [line] = allowanceLines(['refused'], 'week', now);
+  assert.equal(line.blocked, 'Refused by the provider');
+  assert.equal(leftAt(line, now, now), null);
+  assert.equal(leftAt(line, now + DAY, now), null);
+  // The Allowance table says why across its allowance columns.
+  const ctx = panelContext({ key: 'state-test', window: { start: now - HOUR, end: now + 3 * HOUR }, range: null }, accountScope());
+  const html = tableHtml({ columns: ['weekLeft', 'perDay', 'heading', 'nextReset'] }, ctx);
+  const row = text(html.split('data-row-acct="refused">')[1].split('<div class="tr ')[0]);
+  assert.match(row, /Refused by the provider/);
+  assert.doesNotMatch(row, /100%|Lasts to reset/);
+});
+
+test('a limit an account does not have gets no column, and Fable gets one', () => {
+  pool();
+  const ctx = panelContext({ key: 'state-test', window: { start: now - HOUR, end: now + 3 * HOUR }, range: null }, accountScope());
+  // The saved view still lists the 5-hour columns. No account has that limit.
+  const html = tableHtml({ columns: ['weekLeft', 'shortLeft', 'shortReset', 'nextReset'] }, ctx);
+  const head = text(html.split('class="tr head"')[1].split('<div class="tr ')[0]);
+  assert.doesNotMatch(head, /5h/);
+  assert.match(head, /Week left Fable left Week resets/);
+  assert.doesNotMatch(text(accountsTable(new Set(S.data.accounts.map((a) => a.id))).html), /5 hours left/);
+  // The allowance chart offers Fable and no 5-hour choice.
+  const panel = buildPanel('allowance', { window: '5h' }, { ...ctx, labels: true });
+  assert.ok(panel.html.length > 0, 'a saved 5-hour choice falls back to the week');
+  // Once an account has a 5-hour limit, its columns are back.
+  S.data.router.accounts.ready.meters.push(meter('5h', 'short', 0.2));
+  S.data.allowance.ready.push({ ...series('week', 0.2), name: '5h', role: 'short', long: false, window_seconds: 18000 });
+  assert.match(text(accountsTable(new Set(['ready'])).html), /5 hours left/);
+  assert.match(text(tableHtml({ columns: ['weekLeft', 'shortLeft'] }, ctx).split('class="tr head"')[1]), /5h left/);
+});
+
+test('every reset an account holds is named and usable from its row', () => {
+  pool();
+  const html = accountsTable(new Set(['fableout'])).html;
+  assert.match(html, /data-reset-chip="fableout\|f"[^>]*>Fable reset</);
+  assert.match(html, /data-reset-chip="fableout\|w"[^>]*>Full reset</);
+  // Two of a kind are counted, not hidden behind one tag.
+  S.data.router.accounts.fableout.resets.push({ id: 'f2', title: 'Fable reset', left: 1, total: 1, usable_now: true, clears_titles: ['Fable week'], advice: { action: 'hold' } });
+  assert.match(accountsTable(new Set(['fableout'])).html, />2 Fable resets</);
+});
+
+test('the timeline names a held account in the words its row uses', () => {
+  pool();
+  const fr = { start: now - DAY, end: now + 30 * DAY };
+  const a = S.data.accounts.find((x) => x.id === 'fableout');
+  const m = model({ ...a, provider: 'claude', priority: 0, mode: 'rotation' }, now, fr);
+  // 2% of Fable is left, but the proxy counts the Fable week as used up.
+  assert.ok(m.hold);
+  assert.equal(holdText(m, now), status({ ...a, provider: 'claude' }, 'fable').text);
+  assert.equal(holdText(m, now), 'Fable week used up');
+});
+
+test('the scorer list says why an account is skipped in the words its row uses', async () => {
+  const { skippedWhy } = await import('../../internal/api/dashboard/screens/routing.js');
+  pool();
+  const why = (id, key) => text(skippedWhy({ auth_id: id, excluded: true, summary: 'Cooling down until Sun 14:00' }, key));
+  assert.match(why('fableout', 'fable'), /^Fable week used up, back /);
+  assert.match(why('weekout', 'other'), /^Week used up, back /);
+  assert.equal(why('refused', 'fable'), 'Refused by the provider (oauth_not_allowed_for_organization)');
+  assert.equal(why('reserve', 'other'), 'Reserve: used when every rotation account is out');
+});
+
+test('rows keep one order however the proxy lists the accounts', () => {
+  pool();
+  const ids = (key) => { const q = queue('claude', key); return [...q.order, ...q.rest].map((a) => a.id); };
+  const fable = ids('fable'), other = ids('other');
+  // Fable: the working account, the reserve that is out of Fable, the ones
+  // back on a known day, then the one that needs someone.
+  assert.equal(fable[0], 'ready');
+  assert.equal(fable.at(-1), 'refused');
+  S.data.accounts.reverse();
+  assert.deepEqual(ids('fable'), fable);
+  assert.deepEqual(ids('other'), other);
+});
+
+test('a limit is drawn as used up only when the proxy says that limit is spent', () => {
+  // A spent 5-hour window with most of the week left: the account is used
+  // up, and it is the 5-hour limit that says so, never the week.
+  S.data = {
+    accounts: [{ id: 'a', provider: 'claude', email: 'a@example.test' }],
+    router: { mode: 'live', lanes: [{ provider: 'claude', key: 'all', usable: 0, total: 1 }], rankings: [],
+      accounts: { a: { state: { code: 'used_up', text: '5-hour window used up', usable: false, until: iso(now + HOUR), lanes: [{ key: 'all', usable: false, reason: '5-hour window used up', until: iso(now + HOUR), left: 0.8, meter: '7d', reset_at: iso(now + 4 * DAY) }] },
+        meters: [meter('5h', 'short', 1, { reset_at: iso(now + HOUR), spent: true }), meter('7d', 'week', 0.2, { reset_at: iso(now + 4 * DAY) })] } } },
+  };
+  const lim = limits(S.data.accounts[0]);
+  assert.equal(lim.short.spent, true);
+  assert.equal(lim.week.spent, false);
+  assert.equal(Math.round(left(lim.week)), 80);
+});

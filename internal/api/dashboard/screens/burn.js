@@ -1,7 +1,7 @@
 // Allowance left over the week or the last 5 hours: where it is heading, how
 // fast each account is using it, and when a provider has none left. The
 // allowance panel and the Telemetry table draw from here.
-import { S, clock, weekdayTime, accounts, validTime, warnState, isToday, status, limits } from "../core.js";
+import { S, clock, weekdayTime, accounts, validTime, warnState, isToday, status, limits, state } from "../core.js";
 
 const HOUR = 3600e3;
 const IDLE_AFTER = 90 * 60e3; // the router's burn lookback: no reading for this long is idle
@@ -17,16 +17,52 @@ export function accountLabels() {
 
 // ---------- allowance data ----------
 
-// The account's weekly (long) or 5-hour series from /dashboard/data, or null.
-export function allowanceSeries(id, long) {
-  return (S.data?.allowance?.[id] || []).find((s) => !!s.long === long) || null;
+// Which allowance a chart reads: "week", "fable" or "short". Callers pass
+// that, a panel's option ("week", "fable", "5h"), or true for the week and
+// false for the short window.
+export const allowanceKind = (k) => (k === true || k === "week" ? "week" : k === "fable" ? "fable" : "short");
+// What a series is: the proxy says (role), else its length does.
+export const seriesKind = (s) => s.role || (s.long ? "week" : "short");
+
+// The account's series of that kind from /dashboard/data, or null.
+export function allowanceSeries(id, kind) {
+  const want = allowanceKind(kind);
+  return (S.data?.allowance?.[id] || []).find((s) => seriesKind(s) === want) || null;
+}
+
+// Whether any account has a series of that kind: a chart offers the Fable
+// and 5-hour allowances only when some account has one.
+export const hasAllowance = (kind) => Object.values(S.data?.allowance || {}).some((list) => (list || []).some((s) => seriesKind(s) === allowanceKind(kind)));
+
+// Whether the account has that allowance to use right now, by the proxy's
+// own state: not blocked, not held, and for Fable the Fable lane open. The
+// proxy counts a limit as used up a little before its reading reaches zero.
+export function hasAllowanceNow(id, kind, tr) {
+  const a = accounts().find((x) => x.id === id);
+  if (!a || !tr || blockedText(id)) return false;
+  const s = state(a);
+  if (s.code !== "ready" && s.code !== "reserve") return false;
+  const k = allowanceKind(kind);
+  const fable = s.lanes.find((l) => l.key === "fable");
+  if (k === "fable" && fable) return fable.usable;
+  return !tr.usedUp && !tr.blockedByWeek;
+}
+
+// An account with no reading worth drawing as allowance: it is off, or the
+// provider is turning it away. Its last reading says nothing about now, so a
+// chart ends its line there instead of carrying it on as allowance to use.
+export function blockedText(id) {
+  const a = accounts().find((x) => x.id === id);
+  if (!a) return "";
+  const s = state(a);
+  return s.code === "off" || s.code === "sign_in" || s.code === "refused" || s.code === "error" ? s.text : "";
 }
 
 // A short-window refill cannot restore access while the weekly meter is empty.
 // Keep the raw history, but do not promise another usable refill from it.
-export function accountTrajectory(id, long, now = Date.now()) {
-  const tr = trajectory(allowanceSeries(id, long), now);
-  if (!tr || long) return tr;
+export function accountTrajectory(id, kind, now = Date.now()) {
+  const tr = trajectory(allowanceSeries(id, kind), now);
+  if (!tr || allowanceKind(kind) !== "short") return tr;
   const week = allowanceSeries(id, true);
   const acct = accounts().find((a) => a.id === id);
   const limit = !week && acct ? limits(acct).week : null;

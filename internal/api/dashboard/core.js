@@ -699,18 +699,35 @@ function weekItem(provider, used, reset, windowMs) {
   return { used, reset };
 }
 
+const routed = (acct) => S.data?.router?.accounts?.[acct.id] || null;
+const SHARED = new Set(["5h", "7d", "primary", "secondary"]);
+
+// What a meter is. The proxy says (role); a reading without one is sorted by
+// its length, never by the provider's name for it: Codex calls its first
+// window "primary" whether it lasts five hours or a week.
+function meterRole(m) {
+  if (m.role) return m.role;
+  if (SHARED.has(m.name)) return m.long ? "week" : "short";
+  return m.name === "7d_oi" ? "fable" : "extra";
+}
+
 // Limits from the router's meters (per-model weeks, survive restarts), else
-// from the credential's last quota headers.
+// from the credential's last quota headers. week: the shared long window;
+// short: the shared short one, when the account has one; fable: the Fable
+// allowance; extra: anything else; byName: every meter by the proxy's name.
 export function limits(acct) {
-  const meters = S.data?.router?.accounts?.[acct.id]?.meters;
-  const out = { week: null, short: null, extra: [] };
+  const meters = routed(acct)?.meters;
+  const out = { week: null, short: null, fable: null, extra: [], byName: {} };
   if (meters && meters.length) {
     for (const m of meters) {
       const reset = validTime(m.reset_at) ? Date.parse(m.reset_at) : 0;
-      const item = { used: (Number(m.utilization) || 0) * 100, reset: reset > Date.now() ? reset : 0, burn: m.burn_per_hour > 0 ? m.burn_per_hour * 100 : 0, title: m.title };
+      const role = meterRole(m);
+      const item = { name: m.name, role, used: (Number(m.utilization) || 0) * 100, reset: reset > Date.now() ? reset : 0, burn: m.burn_per_hour > 0 ? m.burn_per_hour * 100 : 0, title: m.title, readAt: Date.parse(validTime(m.observed_at)) || 0, windowMs: (Number(m.window_seconds) || 0) * 1000, spent: !!m.spent };
       if (m.long && m.reset_since_reading && primeSet().has(acct.provider)) Object.assign(item, { used: 0, reset: 0, notStarted: true });
-      if ((m.name === "7d" || m.name === "secondary") && !out.week) out.week = item;
-      else if ((m.name === "5h" || m.name === "primary") && !out.short) out.short = item;
+      out.byName[m.name] = item;
+      if (role === "week" && !out.week) out.week = item;
+      else if (role === "short" && !out.short) out.short = item;
+      else if (role === "fable" && !out.fable) out.fable = item;
       else out.extra.push(item);
     }
     if (out.week || out.short) return out;
@@ -720,7 +737,7 @@ export function limits(acct) {
 
 // Limits from the credential's last quota headers. This is what the live
 // soonest-reset router reads, so the queue order uses it.
-export function signalLimits(acct, out = { week: null, short: null, extra: [] }) {
+export function signalLimits(acct, out = { week: null, short: null, fable: null, extra: [], byName: {} }) {
   const q = acct.quota || {};
   const s = q.signals || {};
   if (acct.provider === "claude") {
@@ -766,27 +783,114 @@ export function names() {
   return n;
 }
 
-// What an account can do right now.
+// ---------- account state ----------
+//
+// What an account can do right now is decided once, by the proxy, with the
+// checks its router makes before it places a session. It arrives as
+// router.accounts[id].state and every screen reads it through state(),
+// status() and lanes(). No screen works it out again: five screens each
+// doing so is how they came to show five different answers.
+
+const stamp = (iso) => (validTime(iso) ? Date.parse(iso) : 0);
+
+// The proxy's codes as the kinds the screens draw.
 //   kind: ready | off | usedup | limited | blocked | error
-export function status(acct) {
-  if (acct.disabled || acct.mode === "off") return { kind: "off", text: "Off" };
+const KIND = { ready: "ready", reserve: "ready", off: "off", sign_in: "blocked", refused: "error", error: "error", used_up: "usedup", resting: "limited", unavailable: "limited" };
+
+// The account's state: {code, text, detail, until, usable, readAt, lanes}.
+// A lane is one kind of work: Claude meters Fable on its own allowance, so a
+// Claude account has a Fable lane and one for every other model. Each lane
+// is {key, title, usable, standby, reason, until, left (percent), meter, reset}.
+export function state(acct) {
+  const s = routed(acct)?.state;
+  if (!s || !s.code) return localState(acct);
+  return {
+    code: s.code, text: s.text || "", detail: s.detail || "", until: stamp(s.until), usable: !!s.usable, readAt: stamp(s.read_at),
+    lanes: (s.lanes || []).map((l) => ({
+      key: l.key, title: l.title || "", usable: !!l.usable, standby: !!l.standby, reason: l.reason || "", until: stamp(l.until),
+      left: l.left == null ? null : Math.max(0, Math.min(100, l.left * 100)), meter: l.meter || "", reset: stamp(l.reset_at),
+    })),
+  };
+}
+
+// The state for data that carries none: an account with no reading yet, or a
+// test's. The proxy's state always wins when it is there.
+function localState(acct) {
+  const lim = limits(acct);
+  const week = lim.week;
+  const one = (code, text, extra = {}) => {
+    const usable = code === "ready";
+    return { code, text, detail: "", until: 0, usable, readAt: week?.readAt || 0, ...extra,
+      lanes: [{ key: "all", title: "", usable, standby: false, reason: usable ? "" : text, until: extra.until || 0, left: week ? left(week) : null, meter: week?.name || "", reset: week?.reset || 0 }] };
+  };
+  if (acct.disabled || acct.mode === "off") return one("off", "Off");
   const msg = String(acct.status_message || "");
   const failed = String(acct.status || "").toLowerCase() === "error";
-  if (failed && /401|403|unauthor|invalid[ _-]grant|refresh|sign|login|expired|revoked/i.test(msg)) {
-    return { kind: "blocked", text: "Sign-in blocked", detail: msg };
-  }
-  const r = S.data?.router?.accounts?.[acct.id];
-  if (r?.refused) return { kind: "error", text: r.refused + ", skipped for new sessions", detail: r.refused };
+  if (failed && /401|403|unauthor|invalid[ _-]grant|refresh|sign|login|expired|revoked/i.test(msg)) return one("sign_in", "Sign-in blocked", { detail: msg });
+  const refused = routed(acct)?.refused;
+  if (refused) return one("refused", "Refused by the provider", { detail: refused });
   const retry = validTime(acct.next_retry_after) ? Date.parse(acct.next_retry_after) : 0;
-  const lim = limits(acct);
   if (retry && retry > Date.now()) {
-    const weekGone = (lim.week && left(lim.week) <= 0) || retry - Date.now() > 6 * 3600e3;
-    return weekGone ? { kind: "usedup", text: "Used up", until: retry } : { kind: "limited", text: "Resting until " + clock(retry), until: retry };
+    const weekGone = (week && left(week) <= 0) || retry - Date.now() > 6 * 3600e3;
+    return weekGone ? one("used_up", "Used up", { until: retry }) : one("resting", "Resting", { until: retry });
   }
-  if (failed) return { kind: "error", text: "Error", detail: msg };
-  if (acct.unavailable) return { kind: "limited", text: "Unavailable" };
-  if (lim.week && left(lim.week) <= 0) return { kind: "usedup", text: "Used up" };
-  return { kind: "ready", text: "Ready" };
+  if (failed) return one("error", "Error", { detail: msg });
+  if (acct.unavailable) return one("unavailable", "Unavailable");
+  if (week && left(week) <= 0) return one("used_up", "Used up", { until: week.reset || 0 });
+  return one("ready", "Ready");
+}
+
+// The kinds of work a provider's accounts are judged for, with how many
+// accounts would take a new session of each now: [{key, title, model,
+// usable, total, next}]. The only source for "how many accounts work".
+export function lanes(provider) {
+  const list = (S.data?.router?.lanes || []).filter((l) => l.provider === provider);
+  if (list.length) return list.map((l) => ({ key: l.key, title: l.title || "", model: l.model || "", usable: l.usable || 0, total: l.total || 0, next: l.next || "" }));
+  const mine = accounts().filter((a) => a.provider === provider);
+  return [{ key: "all", title: "", model: "", usable: mine.filter((a) => state(a).usable).length, total: mine.length, next: "" }];
+}
+
+// The lane the screens show a provider through: the one picked, else the
+// first, which for Claude is Fable.
+export function lane(provider) {
+  const list = lanes(provider);
+  const want = plainObject(prefs().lane)?.[provider];
+  return list.find((l) => l.key === want) || list[0];
+}
+export function setLane(provider, key) {
+  setPref("lane", { ...(plainObject(prefs().lane) || {}), [provider]: key });
+}
+
+// The account's own entry for a lane, the provider's chosen one by default.
+export function laneState(acct, key) {
+  const s = state(acct);
+  const want = key || lane(acct.provider).key;
+  return s.lanes.find((l) => l.key === want) || s.lanes[0] || null;
+}
+
+// The limit that decides how much of a lane's work is left on the account.
+export function laneLimit(acct, key) {
+  const lim = limits(acct);
+  const l = laneState(acct, key);
+  return (l && lim.byName[l.meter]) || lim.week;
+}
+
+// What an account can do right now for one lane, as the screens draw it.
+//   kind: ready | off | usedup | limited | blocked | error
+// An account that is fine but out of the lane's own allowance (its Fable
+// week, say) reads as used up for that lane, with that limit's name.
+export function status(acct, key) {
+  const s = state(acct);
+  const kind = KIND[s.code] || "ready";
+  const resting = (text, until) => (text === "Resting" && until ? "Resting until " + clock(until) : text);
+  const base = { kind, code: s.code, text: resting(s.text, s.until), detail: s.detail, until: s.until, usable: s.usable };
+  // Off, sign-in, refused and error stop every kind of work alike. Used up
+  // and resting are per kind of work: each lane has its own limit and its
+  // own time back, so the lane says it.
+  if (kind !== "ready" && s.code !== "used_up" && s.code !== "resting") return base;
+  const l = laneState(acct, key);
+  if (l && !l.usable) return { ...base, kind: l.reason === "Error" ? "error" : /^(Resting|Unavailable)/.test(l.reason) ? "limited" : "usedup", text: resting(l.reason, l.until), until: l.until, lane: l.key };
+  return { ...base, standby: !!l?.standby };
 }
 
 // The order new sessions take. With the scorer live it places them, so the
@@ -795,18 +899,36 @@ export function status(acct) {
 // priority tier among ready accounts, unobserved accounts first, then the
 // earliest weekly reset. It reads the quota headers, not the router meters,
 // so this does too.
-export function queue(provider) {
+// The accounts no new session goes to, in an order that does not depend on
+// the order the proxy lists them in: waiting in reserve, then back soonest,
+// then the ones that need someone (sign-in, refused, error), then off.
+const REST_RANK = { ready: 0, usedup: 1, limited: 1, error: 2, blocked: 2, off: 3 };
+function restOrder(list, want) {
+  const at = new Map(list.map((a) => [a.id, status(a, want)]));
+  return list.slice().sort((a, b) => {
+    const sa = at.get(a.id), sb = at.get(b.id);
+    const ra = REST_RANK[sa.kind] ?? 1, rb = REST_RANK[sb.kind] ?? 1;
+    if (ra !== rb) return ra - rb;
+    const ua = sa.until || Infinity, ub = sb.until || Infinity;
+    if (ua !== ub) return ua - ub;
+    return String(a.email).localeCompare(String(b.email)) || String(a.id).localeCompare(String(b.id));
+  });
+}
+
+export function queue(provider, key) {
   const list = accounts().filter((a) => a.provider === provider);
   const R = S.data?.router || {};
-  const ranking = R.mode === "live" && (R.rankings || []).find((r) => r.provider === provider);
+  const want = key || lane(provider).key;
+  const mine = (R.rankings || []).filter((r) => r.provider === provider);
+  const ranking = R.mode === "live" && (mine.find((r) => r.lane === want) || mine.find((r) => !r.lane));
   if (ranking) {
     const byId = new Map(list.map((a) => [a.id, a]));
     const cands = ranking.candidates || [];
     const order = cands.filter((c) => !c.excluded && byId.has(c.auth_id)).map((c) => byId.get(c.auth_id));
     const why = Object.fromEntries(cands.filter((c) => c.excluded).map((c) => [c.auth_id, c.summary || ""]));
-    return { order, rest: list.filter((a) => !order.includes(a)), next: order[0] || null, scored: true, why };
+    return { order, rest: restOrder(list.filter((a) => !order.includes(a)), want), next: order[0] || null, scored: true, why };
   }
-  const ready = list.filter((a) => status(a).kind === "ready");
+  const ready = list.filter((a) => status(a, want).kind === "ready");
   const order = ready.slice().sort((a, b) => {
     if (a.priority !== b.priority) return b.priority - a.priority;
     const ra = signalLimits(a).week?.reset || 0, rb = signalLimits(b).week?.reset || 0;
@@ -814,7 +936,7 @@ export function queue(provider) {
     if (ra !== rb) return ra - rb;
     return String(a.id).localeCompare(String(b.id));
   });
-  const rest = list.filter((a) => !ready.includes(a));
+  const rest = restOrder(list.filter((a) => !ready.includes(a)), want);
   return { order, rest, next: order.find((a) => a.priority >= 0) || order[0] || null, scored: false, why: {} };
 }
 

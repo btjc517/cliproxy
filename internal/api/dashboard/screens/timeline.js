@@ -5,6 +5,7 @@
 // until the plan ends.
 import {
   esc, icon, logo, warnIcon, clock, day, dayKey, weekdayTime, planDay, status, limits, left, plan, queue, providerTitle, validTime,
+  laneState, laneLimit, lane, lanes,
 } from "../core.js";
 import { allowanceSeries, trajectory } from "./burn.js";
 import { accountColor } from "./common.js";
@@ -47,15 +48,22 @@ function dayBounds(v) {
   return out;
 }
 
+// "accounts working", or "accounts working for Fable" when the provider has
+// more than one kind of work.
+const workingFor = (provider) => (lanes(provider).length > 1 ? `working for ${lane(provider).title === "Fable" ? "Fable" : lane(provider).title.toLowerCase()}` : "accounts working");
+
 // ---------- one account ----------
 
 export function model(a, now, fr) {
+  // The forecast follows the kind of work the screens show the provider
+  // through: for Fable, whichever of the week and the Fable allowance is
+  // fuller, since that one runs out first.
   const st = status(a);
-  const w = limits(a).week;
-  const ser = allowanceSeries(a.id, true);
+  const w = laneLimit(a);
+  const ser = allowanceSeries(a.id, w?.role === "fable" ? "fable" : true);
   const tr = trajectory(ser, now);
   const p = plan(a);
-  const m = { a, st, kind: st.kind, plan: p, pts: [], outs: [], resets: [], now: null, drawEnd: 0, hold: null };
+  const m = { a, st, kind: st.kind, plan: p, pts: [], outs: [], resets: [], now: null, drawEnd: 0, hold: null, usable: !!laneState(a)?.usable };
   // The plan runs through the whole of its last day: this is its one end boundary.
   m.endAt = p.ends ? midnight(addDays(p.ends, 1)) : Infinity;
   if (st.kind === "off" || st.kind === "blocked" || st.kind === "error") return m;
@@ -146,6 +154,9 @@ const held = (m, t) => !!m.hold && t >= m.hold[0] && t < m.hold[1];
 // first: off, blocked or in error never; resting or unavailable not until its
 // known recovery time. Then the allowance left, when there is a reading.
 export function available(m, t, now) {
+  // Right now the proxy's own answer stands, so this count is the one every
+  // other screen shows. The forecast takes over from there.
+  if (Math.abs(t - now) <= 1000) return m.usable;
   const k = m.st.kind;
   if (k === "off" || k === "blocked" || k === "error" || t >= m.endAt) return false;
   if (t >= now && held(m, t)) return false;
@@ -155,12 +166,12 @@ export function available(m, t, now) {
   return v > 0;
 }
 
-// The warning for a hold: resting until a time while allowance is left,
-// used up when there is none, or unavailable with no recovery time.
+// The warning for a hold, in the words the account's row uses: the limit
+// that is used up, resting until a time, or unavailable with no time back.
 export function holdText(m, now) {
   const to = m.hold[1];
   if (to === Infinity) return m.st.text || "Unavailable";
-  if (m.now == null || m.now <= 0) return m.st.kind === "usedup" || m.now === 0 ? "Used up" : m.st.text;
+  if (m.st.kind === "usedup") return m.st.text || "Used up";
   return "Resting until " + (to - now < 6 * 864e5 ? weekdayTime(to) : day(to) + " " + clock(to));
 }
 
@@ -341,14 +352,14 @@ export function timeline(accts) {
     const list = [...q.order, ...q.rest].filter((a) => ids.has(a.id));
     const models = list.map((a) => model(a, now, fr));
     strips[provider] = models;
-    body += `<div class="tl-grp"><div class="lab">${logo(provider)}<b>${providerTitle(provider)}</b><span class="muted">accounts available</span></div><div class="area tl-strip" data-strip-provider="${provider}" data-tplot="${KEY}">${region(`tl|strip|${provider}`, stripHtml(models, fr, now), "div", `class="tp-content"`)}</div></div>`;
+    body += `<div class="tl-grp"><div class="lab">${logo(provider)}<b>${providerTitle(provider)}</b><span class="muted">${esc(workingFor(provider))}</span></div><div class="area tl-strip" data-strip-provider="${provider}" data-tplot="${KEY}">${region(`tl|strip|${provider}`, stripHtml(models, fr, now), "div", `class="tp-content"`)}</div></div>`;
     models.forEach((m) => {
       body += rowHtml(m, accountColor(m.a.id), fr, now, rows.length);
       rows.push(m);
     });
   }
   const layers = layersHtml(fr, v, now);
-  const what = ts.moved ? "Weekly allowance left per account at the current burn, with resets and monthly renewals." : "Next 30 days. Weekly allowance left per account at the current burn, with resets and monthly renewals.";
+  const what = ts.moved ? "Allowance left per account at the current burn, with resets and monthly renewals." : "Next 30 days. Allowance left per account at the current burn, with resets and monthly renewals.";
   const end = ts.range ? selectionLabel(ts.range, "data-tl-clear") : ts.moved ? backToNow("data-tl-home") : "";
   const html = `<div class="tlsec">
     ${region("tl|head", `<div class="t"><b>Timeline</b><span class="muted">${what}</span></div>${end ? `<div class="tlend">${end}</div>` : ""}`, "div", `class="tlhead"`)}
@@ -410,12 +421,12 @@ export function timeline(accts) {
           const models = strips[el.dataset.stripProvider] || [];
           const n = models.filter((m) => available(m, t, now)).length;
           const text = n === 0 ? "None" : `${n} of ${models.length}`;
-          return { chip: text, chipTop: 0, card: hovered ? card({ title: when, rows: [{ lead: `<span class="lg">${logo(el.dataset.stripProvider)}</span>`, k: `${providerTitle(el.dataset.stripProvider)} accounts available`, v: text, cls: n ? "" : "err" }] }) : "", cardTop: 24 };
+          return { chip: text, chipTop: 0, card: hovered ? card({ title: when, rows: [{ lead: `<span class="lg">${logo(el.dataset.stripProvider)}</span>`, k: `${providerTitle(el.dataset.stripProvider)} ${workingFor(el.dataset.stripProvider)}`, v: text, cls: n ? "" : "err" }] }) : "", cardTop: 24 };
         }
         const m = rows[Number(el.dataset.row)];
         const val = m ? valueAt(m, t) : null;
         if (val == null) return null;
-        const note = held(m, t) ? (m.hold[1] === Infinity ? m.st.text || "Unavailable" : "Resting, not used for new sessions") : "";
+        const note = held(m, t) ? (m.hold[1] === Infinity ? m.st.text || "Unavailable" : (m.st.kind === "usedup" ? m.st.text || "Used up" : "Resting") + ", not used for new sessions") : "";
         const y = 1 - (44 - (Math.max(0, Math.min(100, val)) / 100) * 24) / 48;
         return {
           chip: val <= 0 ? "Out" : Math.round(val) + "%",

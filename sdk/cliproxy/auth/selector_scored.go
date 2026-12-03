@@ -107,10 +107,14 @@ func (s *ScoredSelector) now() time.Time {
 func (s *ScoredSelector) Pick(ctx context.Context, provider, model string, opts cliproxyexecutor.Options, auths []*Auth) (*Auth, error) {
 	_ = opts
 	now := s.now()
-	available, err := getSelectorAvailableAuths(ctx, auths, provider, model, now)
+	available, err := getSelectorAvailableAuthsAcrossPriorities(ctx, auths, provider, model, now)
 	if err != nil {
 		return nil, err
 	}
+	// One rule picks the tier on every path, and Rank explains the same one.
+	// With session affinity the candidates arrive already chosen by it, and
+	// choosing again changes nothing.
+	available, _ = s.state.allowanceTier(available, model, now)
 	available = preferCodexWebsocketAuths(ctx, provider, available)
 	if len(available) == 1 {
 		return available[0], nil
@@ -170,7 +174,7 @@ func sortCandidates(ranking []RouteCandidate) {
 // including the ones that are off, cooling down or held in reserve.
 func (s *ScoredSelector) Rank(model string, auths []*Auth, now time.Time) []RouteCandidate {
 	byPriority, _, _ := collectAvailableByPriority(auths, model, now)
-	available := availableAuthsFromPriorityBuckets(byPriority, false)
+	available, _ := s.state.allowanceTier(availableAuthsFromPriorityBuckets(byPriority, true), model, now)
 	ranking := s.rankAvailable(model, available, now)
 	eligible := make(map[string]bool, len(available))
 	for _, auth := range available {
@@ -191,7 +195,12 @@ func (s *ScoredSelector) Rank(model string, auths []*Auth, now time.Time) []Rout
 		case blocked:
 			candidate.Summary = "Unavailable"
 		default:
+			// Usable but outside the tier in use: say what the scorer holds
+			// against it, or that it waits in reserve.
 			candidate.Summary = "Reserve: used when every rotation account is out"
+			if assessed := s.assess(auth, model, 0, now); assessed.Excluded {
+				candidate.Summary = assessed.Summary
+			}
 		}
 		excluded = append(excluded, candidate)
 	}
@@ -342,6 +351,8 @@ func meterTitle(provider string, meter *Meter) string {
 	}
 	base := "window"
 	switch {
+	case meter.Window >= monthWindowMin:
+		base = "month"
 	case meterIsLong(meter):
 		base = "week"
 	case meterIsShort(meter):

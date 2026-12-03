@@ -7,7 +7,7 @@ import {
   costKnown, providerTitle, perfCurrent, dataCurrent, scopeParam,
 } from "../core.js";
 import { accountColor } from "./common.js";
-import { allowanceSeries, accountTrajectory, projectedAt, projectionPoints, resetsUntil, readingAt, deadZones, accountLabels, allowanceRange } from "./burn.js";
+import { allowanceSeries, accountTrajectory, projectedAt, projectionPoints, resetsUntil, readingAt, deadZones, accountLabels, allowanceRange, hasAllowance, hasAllowanceNow, blockedText } from "./burn.js";
 import { model as availModel, available } from "./timeline.js";
 import { EMPTY, addC, usageData, displayBuckets, usageSum, bucketAt, bucketsIn, perfScope, perfCounts, perfAt, historyBefore, spanData, perfFigures, usageFigures, loadRangeData } from "./series.js";
 import { HOUR, DAY, fracOf, plotWidth, addDays, midnight, timeTicks, endText, spanLabel, dateText, dayText, rangeText } from "./timeaxis.js";
@@ -15,7 +15,10 @@ import { plot, lines, dot, bars, band, card, legend, yTop } from "./tplot.js";
 import { region } from "../paint.js";
 
 const FORMAT = { key: "format", choices: [["lines", "Lines"], ["bars", "Bars"]], def: "lines" };
-const WINDOW = { key: "window", choices: [["week", "Weekly"], ["5h", "5-hour"]], def: "week" };
+// The allowance a panel draws. Fable and 5-hour are offered only while some
+// account has that limit: a provider that lifts one takes its choice away.
+const WINDOW = { key: "window", choices: [["week", "Weekly"], ["fable", "Fable"], ["5h", "5-hour"]], def: "week", shown: (id) => id === "week" || hasAllowance(id) };
+const WINDOW_NAME = { week: "Weekly", fable: "Fable", "5h": "5-hour" };
 
 // "Wed 7 Oct 12:00", "Mon 5 Oct" for a day bucket, "Wed 7 Oct 12:00 to 13:00" for an hour.
 export function bucketName(t0, t1) {
@@ -49,7 +52,7 @@ export const PANEL_ORDER = ["tokens", "cost", "requests", "activity", "allowance
 export function opt(type, options, key) {
   const def = PANELS[type]?.options?.find((o) => o.key === key);
   const v = options?.[key];
-  return def && def.choices.some(([id]) => id === v) ? v : def?.def;
+  return def && def.choices.some(([id]) => id === v && (!def.shown || def.shown(id))) ? v : def?.def;
 }
 
 // ---------- panel frame ----------
@@ -59,7 +62,9 @@ export function panelHtml(type, idx, built, options) {
   const def = PANELS[type];
   const opts = (def.options || []).map((o) => {
     const cur = opt(type, options, o.key);
-    return o.choices.map(([id, label]) => `<button class="${cur === id ? "on" : ""}" data-opt="${idx}" data-key="${o.key}" data-val="${id}" aria-pressed="${cur === id}">${esc(label)}</button>`).join(`<span aria-hidden="true">·</span>`);
+    const choices = o.choices.filter(([id]) => !o.shown || o.shown(id));
+    if (choices.length < 2) return "";
+    return choices.map(([id, label]) => `<button class="${cur === id ? "on" : ""}" data-opt="${idx}" data-key="${o.key}" data-val="${id}" aria-pressed="${cur === id}">${esc(label)}</button>`).join(`<span aria-hidden="true">·</span>`);
   }).join("");
   const right = built.legend ? legend(built.legend)
     : opts ? `<div class="po" role="group" aria-label="${esc(def.title)} options">${opts}</div>`
@@ -148,18 +153,18 @@ function selectionCard(type, options, ctx, built) {
   const title = rangeText(r);
   const forecast = r.end > now ? (r.start >= now ? "Forecast at the current rate." : "Includes a forecast after now.") : "Observed readings.";
   if (type === "allowance") {
-    const long = opt(type, options, "window") === "week";
-    const ls = allowanceLines(ctx.sc.ids, long, now);
+    const win = opt(type, options, "window");
+    const ls = allowanceLines(ctx.sc.ids, win, now);
     const pc = (n) => n == null ? "Unknown" : Math.round(n) + "%";
     const rows = ls.map((l) => {
       const used = allowanceRange(l.ser, l.tr, now, r.start, r.end);
-      const detail = l.tr.blockedByWeek && r.start >= now && (!l.tr.weeklyReset || r.end < l.tr.weeklyReset)
+      const detail = l.blocked ? l.blocked : l.tr.blockedByWeek && r.start >= now && (!l.tr.weeklyReset || r.end < l.tr.weeklyReset)
         ? "Weekly limit used up"
         : `${used?.used == null ? "Usage unknown" : Math.round(used.used) + "% used"} · ${used?.resets == null ? "resets unknown" : used.resets + (used.resets === 1 ? " reset" : " resets")}`;
       return `<div class="range-account"><div class="r"><i style="background:${l.color}"></i><span class="k" title="${esc(l.label)}">${esc(l.label)}</span><span class="v">${pc(leftAt(l, r.start, now))} to ${pc(leftAt(l, r.end, now))}</span></div><div class="f">${esc(detail)}</div></div>`;
     }).join("");
     const missing = ctx.sc.ids.length - ls.length;
-    return card({ title, foot: `${long ? "Weekly" : "5-hour"} allowance left, start to end. ${forecast}` }) + rows + (missing ? `<div class="f">${missing} ${missing === 1 ? "account has" : "accounts have"} no allowance readings.</div>` : "");
+    return card({ title, foot: `${WINDOW_NAME[win]} allowance left, start to end. ${forecast}` }) + rows + (missing ? `<div class="f">${missing} ${missing === 1 ? "account has" : "accounts have"} no allowance readings.</div>` : "");
   }
   if (type === "available") {
     const rows = availability(ctx.sc.ids, r, now, r.end).map((p) => {
@@ -375,21 +380,25 @@ function failuresPanel(ctx, o) {
 // ---------- allowance ----------
 
 // The accounts the allowance panel draws, with their meter and where it heads.
-export function allowanceLines(ids, long, now) {
+// kind: "week", "fable" or "5h" (or true for the week, false for 5-hour).
+// blocked: why the account cannot be used at all, when it cannot; its line
+// then ends at lastAt, its last reading, with no forecast.
+export function allowanceLines(ids, kind, now) {
   const nm = names();
   return ids.map((id) => {
-    const ser = allowanceSeries(id, long);
+    const ser = allowanceSeries(id, kind);
     if (!ser) return null;
-    const tr = accountTrajectory(id, long, now);
-    return { id, ser, tr, period: (Number(ser.window_seconds) || 0) * 1000, color: accountColor(id), label: nm[id] || id };
+    const tr = accountTrajectory(id, kind, now);
+    return { id, ser, tr, period: (Number(ser.window_seconds) || 0) * 1000, color: accountColor(id), label: nm[id] || id, blocked: blockedText(id), lastAt: Date.parse(ser.last_at) || 0 };
   }).filter(Boolean);
 }
 
-// Allowance left at t: the reading up to now, the projection after.
-export const leftAt = (l, t, now) => (t <= now ? (t >= now - 60e3 ? l.tr.leftNow : readingAt(l.ser, t)) : projectedAt(l.tr, now, l.period, t));
+// Allowance left at t: the reading up to now, the projection after. Nothing
+// after the last reading of an account that cannot be used.
+export const leftAt = (l, t, now) => (l.blocked && t > l.lastAt ? null : t <= now ? (t >= now - 60e3 ? l.tr.leftNow : readingAt(l.ser, t)) : projectedAt(l.tr, now, l.period, t));
 
 // Stretches where a provider has nothing left on any account it can use, in time.
-export function deadSpans(lines, long, v, now) {
+export function deadSpans(lines, kind, v, now) {
   if (!lines.length) return [];
   const all = accounts();
   const providers = [...new Set(lines.map((l) => all.find((a) => a.id === l.id)?.provider).filter(Boolean))];
@@ -399,7 +408,7 @@ export function deadSpans(lines, long, v, now) {
   const step = Math.ceil(Math.max(rawStep, (v.end - v.start) / 1500) / rawStep) * rawStep;
   const start = Math.floor(v.start / step) * step;
   const n = Math.max(2, Math.ceil((v.end - start) / step) + 1);
-  return deadZones(providers, long, { now, start, step, n, nowX: (now - start) / step }).map((z) => ({ provider: z.provider, t0: Math.max(v.start, start + z.x0 * step), t1: start + z.x1 * step, open: z.open }));
+  return deadZones(providers, kind, { now, start, step, n, nowX: (now - start) / step }).map((z) => ({ provider: z.provider, t0: Math.max(v.start, start + z.x0 * step), t1: start + z.x1 * step, open: z.open }));
 }
 
 // "Sun 09:00" for a reset in the coming week, else "Sun 11 Oct".
@@ -510,13 +519,13 @@ export function historyLine(pts) {
 
 function allowancePanel(ctx, o) {
   const v = ctx.window, now = ctx.now, height = PANELS.allowance.height;
-  const long = opt("allowance", o, "window") === "week";
-  const ls = allowanceLines(ctx.sc.ids, long, now);
+  const win = opt("allowance", o, "window");
+  const ls = allowanceLines(ctx.sc.ids, win, now);
   if (!ls.length) {
     const none = ctx.sc.ids.length ? "No allowance readings yet. They appear once an account is used." : "No accounts selected.";
     return { html: plot({ group: ctx.group, panel: "allowance", window: v, ticks: ctx.ticks, height, labels: ctx.labels, y: { max: 100, fmt: (x) => (x ? Math.round(x) + "%" : "0") }, content: `<div class="tp-empty">${esc(none)}</div>`, marks: "" }), figure: "", qual: "", probe: () => null };
   }
-  const zones = deadSpans(ls, long, v, now);
+  const zones = deadSpans(ls, win, v, now);
   let content = zones.map((z) => band(z.t0, z.t1, v, "dead", `No ${providerTitle(z.provider)} left${z.open ? "" : " until " + resetName(z.t1, now)}`)).join("");
   const sampleStep = Math.max((Number(ls[0].ser.step_seconds) || 600) * 1000, (v.end - v.start) / 1200);
   const series = [];
@@ -524,12 +533,15 @@ function allowancePanel(ctx, o) {
   for (const l of ls) {
     const pts = [];
     const s0 = Date.parse(l.ser.start) || v.start;
-    for (let t = Math.max(v.start - sampleStep, s0 - (s0 - v.start) % sampleStep); t < Math.min(now, v.end + sampleStep); t += sampleStep) {
+    // An account that cannot be used draws its readings and stops there.
+    const until = l.blocked ? Math.min(now, l.lastAt + sampleStep) : now;
+    for (let t = Math.max(v.start - sampleStep, s0 - (s0 - v.start) % sampleStep); t < Math.min(until, v.end + sampleStep); t += sampleStep) {
       const r = t >= s0 ? readingAt(l.ser, t) : null;
       pts.push(r == null ? null : { t, v: r });
     }
-    pts.push({ t: now, v: l.tr.leftNow });
+    if (!l.blocked) pts.push({ t: now, v: l.tr.leftNow });
     series.push({ color: l.color, acct: l.id, width: 1.7, pts: historyLine(pts) });
+    if (l.blocked) continue;
     if (v.end > now) {
       const pp = projectionParts(l, now, v.end);
       series.push({ color: l.color, acct: l.id, width: 1.5, dash: "5 4", pts: pp.strong });
@@ -548,8 +560,6 @@ function allowancePanel(ctx, o) {
   }
   content += lines(series, v, 100, height) + dots;
   const html = plot({ group: ctx.group, panel: "allowance", window: v, ticks: ctx.ticks, height, labels: ctx.labels, y: { max: 100, fmt: (x) => (x ? Math.round(x) + "%" : "0") }, marks: v.end > now ? resetMarks(ls, v, now) : "", content, over: ctx.hint || "" });
-  const all = accounts();
-  const provOf = (id) => all.find((a) => a.id === id)?.provider;
   let figure, qual;
   if (ctx.range) {
     // The selection's own end, wherever the window is: a pan or zoom must
@@ -559,12 +569,11 @@ function allowancePanel(ctx, o) {
     figure = `${have} of ${ls.length}`;
     qual = `have allowance by ${endText(ctx.range.end, now)}`;
   } else {
-    const used = ls.filter((l) => l.tr.usedUp);
-    if (used.length) {
-      const provs = [...new Set(used.map((l) => provOf(l.id)))];
-      figure = `${used.length} of ${ls.length}`;
-      qual = provs.length === 1 ? `${providerTitle(provs[0])} used up` : "used up";
-    } else { figure = `${ls.length} of ${ls.length}`; qual = "have allowance"; }
+    // How many accounts have this allowance to use now, by the same state
+    // every other screen counts with.
+    const have = ls.filter((l) => hasAllowanceNow(l.id, win, l.tr));
+    figure = `${have.length} of ${ls.length}`;
+    qual = `have ${WINDOW_NAME[win].toLowerCase().replace("fable", "Fable")} allowance now`;
     const weeklyBlocked = ls.filter((l) => l.tr.blockedByWeek).length;
     if (weeklyBlocked) qual += ` · ${weeklyBlocked} at weekly limit`;
   }

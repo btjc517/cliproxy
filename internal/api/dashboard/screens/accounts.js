@@ -1,23 +1,21 @@
 // Accounts: every signed-in account with its allowance, plan and mode.
 // #/accounts/add opens the Add account drawer over it.
 import {
-  S, esc, int, icon, logo, email, pill, warnState, warnIcon, askKey, accounts, status, limits, left, queue, plan, planDay, day,
-  meterCell, table, modeMenu, planMenu, modeTitle, MODES, api, setMode, toast, fetchData, accountScope,
+  S, esc, icon, logo, email, pill, warnState, warnIcon, askKey, accounts, state, plan, planDay,
+  modeMenu, planMenu, modeTitle, MODES, api, setMode, toast, fetchData, accountScope,
 } from "../core.js";
 import { accountPicker, bindAccountPicker } from "./account-picker.js";
+import { accountsTable } from "./acctrow.js";
 
-function nextIds() {
-  return new Set(["claude", "codex"].map((p) => queue(p).next?.id).filter(Boolean));
-}
-
+// The badge beside an account's name where a screen lists accounts without
+// the full row: the way back in when it cannot be used, else Next.
 export function accountBadge(a, next) {
-  const st = status(a);
-  if (st.kind === "blocked" || st.kind === "error") {
-    if (a.can_reauthenticate) {
-      const reason = st.kind === "error" && st.text !== "Error" ? warnState(st.text) : "";
-      return `${reason}<button class="btn outline" data-reauth="${esc(a.id)}" title="${esc(st.detail || st.text)}" aria-label="Sign in again as ${esc(a.email)}">${warnIcon(14)}Sign in again</button>`;
+  const s = state(a);
+  if (s.code === "sign_in" || s.code === "refused" || s.code === "error") {
+    if (s.code !== "refused" && a.can_reauthenticate) {
+      return `<button class="btn outline" data-reauth="${esc(a.id)}" title="${esc(s.detail || s.text)}" aria-label="Sign in again as ${esc(a.email)}">${warnIcon(14)}Sign in again</button>`;
     }
-    return warnState(st.text);
+    return warnState(s.text);
   }
   if (next.has(a.id)) return pill("Next");
   return "";
@@ -30,70 +28,32 @@ export function planCell(a) {
   return `<span class="muted">–</span>`;
 }
 
-function weekCells(a) {
-  const st = status(a);
-  const lim = limits(a);
-  const w = lim.week, s = lim.short;
-  if (st.kind === "off" || st.kind === "blocked" || st.kind === "error") return ["", "", ""];
-  const resetAt = st.kind === "usedup" ? st.until || w?.reset : w?.reset;
-  const weekLeft = st.kind === "usedup" ? meterCell(0) : w ? (w.notStarted ? `<span class="muted">New week</span>` : meterCell(left(w))) : `<span class="muted">No reading</span>`;
-  const shortLeft = s && st.kind !== "usedup" ? meterCell(left(s)) : "";
-  return [weekLeft, resetAt ? esc(day(resetAt)) : "", shortLeft];
-}
-
 export function view(ctx) {
-  const keep = new Set(accountScope().ids);
   const all = accounts();
-  const ordered = ["claude", "codex"].flatMap((p) => { const q = queue(p); return [...q.order, ...q.rest]; });
-  const list = ordered.filter((a) => keep.has(a.id));
-  const next = nextIds();
-  const cols = [
-    { label: "", w: 16, cls: "ic" },
-    { label: "Account" },
-    { label: "Week left", w: 120 },
-    { label: "Week resets", w: 104 },
-    { label: "Plan renews", w: 128 },
-    { label: "5 hours left", w: 120 },
-    { label: "Requests today", w: 96, r: true },
-    { label: "Mode", w: 104, cls: "modecol" },
-    { label: "", w: 20 },
-  ];
-  const rows = list.map((a) => {
-    const [wl, wr, sl] = weekCells(a);
-    const today = S.data?.summary?.accounts?.[a.id]?.today?.requests || 0;
-    return {
-      cls: "click",
-      attrs: `data-href="#/accounts/${encodeURIComponent(a.id)}"`,
-      cells: [
-        logo(a.provider),
-        `${email(a.email)}${accountBadge(a, next)}`,
-        wl, wr, planCell(a), sl,
-        int(today),
-        `<button class="select" data-mode="${esc(a.id)}">${esc(modeTitle(a.mode))}${icon("chevronUpDown", 12)}</button>`,
-        `<button class="iconbtn" data-more="${esc(a.id)}" aria-label="More" style="width:20px;height:20px">${icon("more")}</button>`,
-      ],
-    };
+  const tbl = accountsTable(new Set(accountScope().ids), {
+    reauth: true,
+    // The reset time is on Overview and Routing; here the room goes to the plan and mode.
+    weekResets: false,
+    empty: "No accounts signed in yet.",
+    extra: [
+      { label: "Plan renews", w: 104, cell: planCell },
+      { label: "Mode", w: 104, cls: "modecol", cell: (a) => `<button class="select" data-mode="${esc(a.id)}">${esc(modeTitle(a.mode))}${icon("chevronUpDown", 12)}</button>` },
+      { label: "", w: 20, cell: (a) => `<button class="iconbtn" data-more="${esc(a.id)}" aria-label="More" style="width:20px;height:20px">${icon("more")}</button>` },
+    ],
   });
   const html = `
     <div class="bar"><div class="end"><a class="btn" href="#/accounts/add">${icon("plus", 14, "var(--fg)")}Add account</a>${accountPicker()}</div></div>
     <div class="body">
-      ${table(cols, rows, { empty: "No accounts signed in yet." })}
-      <div class="tfoot">${list.length} of ${all.length}</div>
+      ${tbl.html}
+      <div class="tfoot">${tbl.count} of ${all.length}</div>
     </div>
     ${ctx.add ? drawer() : ""}`;
   return {
     html,
     mount(root) {
       bindAccountPicker(root);
+      tbl.mount(root);
       root.querySelectorAll(".modecol").forEach((c) => { c.style.paddingLeft = "16px"; });
-      root.querySelectorAll("[data-href]").forEach((r) => {
-        r.onclick = (e) => { if (!e.target.closest("button")) location.hash = r.dataset.href; };
-      });
-      root.querySelectorAll("[data-mode]").forEach((b) => { b.onclick = () => modeMenu(b, all.find((a) => a.id === b.dataset.mode)); });
-      root.querySelectorAll("[data-more]").forEach((b) => {
-        const a = all.find((x) => x.id === b.dataset.more);
-        b.onclick = () => planMenu(b, a, [{ a: "Open details", run: () => { location.hash = "#/accounts/" + encodeURIComponent(a.id); } }]);
-      });
       root.querySelectorAll("[data-reauth]").forEach((button) => {
         button.onclick = () => {
           const target = all.find((a) => a.id === button.dataset.reauth);
@@ -101,6 +61,11 @@ export function view(ctx) {
           location.hash = "#/accounts/add";
           startSignIn(target);
         };
+      });
+      root.querySelectorAll("[data-mode]").forEach((b) => { b.onclick = () => modeMenu(b, all.find((a) => a.id === b.dataset.mode)); });
+      root.querySelectorAll("[data-more]").forEach((b) => {
+        const a = all.find((x) => x.id === b.dataset.more);
+        b.onclick = () => planMenu(b, a, [{ a: "Open details", run: () => { location.hash = "#/accounts/" + encodeURIComponent(a.id); } }]);
       });
       if (ctx.add) mountDrawer(root);
     },

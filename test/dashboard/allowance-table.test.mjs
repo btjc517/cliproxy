@@ -106,8 +106,10 @@ test('accounts with unused resets are tagged, and the list under the table offer
     reset_suggestions: [{ auth_id: 'weekly', grant: { id: 'g1' }, advice: { action: 'use', reason: 'The week is used up.' } }] };
   const html = render([...columns, 'resets']);
   assert.match(html, />Resets</);
-  assert.match(row(html, 'weekly'), /Use reset/);
-  assert.match(row(html, 'ready-high'), /1 reset/);
+  // Each reset is named, and its chip uses it from the row: brand-coloured
+  // when the advice is to use it now, grey otherwise.
+  assert.match(html, /class="pill chip " data-reset-chip="weekly\|g1"[^>]*>Full reset</);
+  assert.match(html, /class="pill chip grey" data-reset-chip="ready-high\|g2"[^>]*>Full reset</);
   assert.match(row(html, 'ready-low'), /–\s*$/);
   const { resetsSection } = await import('../../internal/api/dashboard/screens/telemetry.js');
   const section = resetsSection({ columns: [...columns, 'resets'] }, accountScope());

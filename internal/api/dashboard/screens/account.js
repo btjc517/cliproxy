@@ -1,8 +1,9 @@
 // Account details: limits and plan, the last 24 hours, its active sessions.
 import {
-  S, esc, icon, logo, accountById, status, limits, left, plan, planDay, planDaysAway, inDays, resetLong, clock,
+  S, esc, icon, logo, accountById, state, limits, left, plan, planDay, planDaysAway, inDays, resetLong, clock,
   modeMenu, planMenu, modeTitle, sessions, warnState, seg, accounts,
 } from "../core.js";
+import { hasAllowance } from "./burn.js";
 import { sessionTable } from "./common.js";
 import { allowanceSeries, trajectory, accountTrajectory, outlook, rateText } from "./burn.js";
 import { timeStrip, stripTime } from "./strip.js";
@@ -31,7 +32,10 @@ function burnLine(tr) {
   return `<div class="sub">${rate ? esc(rate) + `<span class="dot">·</span>` : ""}${outlook(tr, { short: true })}</div>`;
 }
 
-function limitBlock(title, item, st, tr) {
+// One limit: how much is left, when it resets and where it is heading.
+// out: the proxy counts this limit as used up, with when it is back; that
+// can be a little before the reading reaches zero.
+function limitBlock(title, item, out, tr) {
   if (tr?.blockedByWeek) {
     return `<div class="lim"><span class="muted">${title}</span><div class="bignum"><span class="v">Unavailable</span></div><div class="bar6"></div><div class="sub">Weekly limit used up</div></div>`;
   }
@@ -41,13 +45,50 @@ function limitBlock(title, item, st, tr) {
   if (item.notStarted) {
     return `<div class="lim"><span class="muted">${title}</span><div class="bignum"><span class="v">100%</span><span class="u">left</span></div><div class="bar6"><i style="width:100%"></i></div><div class="sub">Starts at the next request</div></div>`;
   }
-  const usedUp = st.kind === "usedup" && title === "Week";
-  const p = usedUp ? 0 : left(item);
-  const reset = usedUp ? st.until || item.reset : item.reset;
+  const usedUp = !!out || left(item) <= 0;
+  const p = left(item);
+  const reset = (out && out.until) || item.reset;
   return `<div class="lim"><span class="muted">${title}</span>
     <div class="bignum"><span class="v">${usedUp ? "Used up" : Math.round(p) + "%"}</span>${usedUp ? "" : `<span class="u">left</span>`}</div>
     <div class="bar6"><i style="width:${Math.round(p)}%"></i></div>
     <div class="sub">${reset ? icon("reset", 14) + esc(resetLong(reset)) : "&nbsp;"}</div>${usedUp ? "" : burnLine(tr)}</div>`;
+}
+
+// The proxy counts this limit as used up until its reset. Each limit says so
+// for itself, so a spent 5-hour window is never drawn as a spent week.
+const spentOut = (item) => (item?.spent ? { until: item.reset } : null);
+
+// The account's limits, only the ones it has: the week, its Fable allowance,
+// a 5-hour window, anything else the provider reports.
+function limitBlocks(a) {
+  const lim = limits(a);
+  return [
+    limitBlock("Week", lim.week, spentOut(lim.week), trajectory(allowanceSeries(a.id, true))),
+    lim.fable ? limitBlock("Fable", lim.fable, spentOut(lim.fable), trajectory(allowanceSeries(a.id, "fable"))) : "",
+    lim.short ? limitBlock("5 hours", lim.short, spentOut(lim.short), accountTrajectory(a.id, false)) : "",
+    ...lim.extra.map((m) => limitBlock(esc(m.title), m, spentOut(m), null)),
+  ].join("");
+}
+
+// What stops the account, or the kind of work it is out of, in one line.
+function stateBanner(a) {
+  const s = state(a);
+  if (s.code === "sign_in" || s.code === "refused" || s.code === "error" || s.code === "unavailable") {
+    const tail = s.code === "refused" ? " Skipped for new sessions until it answers again." : "";
+    return `<div class="banner">${esc(s.text)}${s.detail && s.detail !== s.text ? ": " + esc(s.detail) : ""}.${tail}</div>`;
+  }
+  if (s.code === "used_up" || s.code === "resting") {
+    // A limit block already says which limit is out. Say it here only when
+    // the hold comes from the provider with no limit reading to show for it.
+    const lim = limits(a);
+    if ([lim.week, lim.fable, lim.short, ...lim.extra].some((m) => m?.spent)) return "";
+    return `<div class="banner hint"><span>${esc(s.text)}${s.until ? ", back " + esc(resetLong(s.until)) : ""}. No new sessions go here until then.</span></div>`;
+  }
+  if (s.code !== "ready" && s.code !== "reserve") return "";
+  const out = s.lanes.filter((l) => !l.usable);
+  const rest = s.lanes.filter((l) => l.usable).map((l) => l.title.toLowerCase());
+  if (!out.length || !rest.length) return "";
+  return `<div class="banner hint"><span>${esc(out.map((l) => l.reason).join(", "))}${out[0].until ? ", back " + esc(resetLong(out[0].until)) : ""}. Still serves ${esc(rest.join(" and "))}.</span></div>`;
 }
 
 function planBlock(a) {
@@ -72,19 +113,19 @@ export function view(ctx) {
   if (!a) {
     return { html: `<div class="bar"><div class="crumbs"><a href="#/accounts">Accounts</a>${icon("chevronRight", 14)}<span class="here">Not found</span></div></div><div class="body"><div class="empty">This account is not signed in on the proxy.</div></div>` };
   }
-  const st = status(a);
-  const lim = limits(a);
   const sc = oneScope(a);
   const strip = timeStrip({ key: "acStrip:" + a.id, sc });
-  const long = (S.ui.acWindow || "week") === "week";
+  // The chart's allowances are the ones this account has.
+  const wins = [{ id: "week", label: "Week" }, ...(limits(a).fable && hasAllowance("fable") ? [{ id: "fable", label: "Fable" }] : []), ...(limits(a).short ? [{ id: "5h", label: "5 hours" }] : [])];
+  const win = wins.some((w) => w.id === S.ui.acWindow) ? S.ui.acWindow : "week";
   const ats = allowanceTime(a.id);
   const actx = panelContext(ats, sc, { forecast: true });
-  const allowance = buildPanel("allowance", { window: long ? "week" : "5h" }, { ...actx, labels: true });
+  const allowance = buildPanel("allowance", { window: win }, { ...actx, labels: true });
   const aend = ats.range ? selectionLabel(ats.range, "data-ac-clear") : ats.moved ? backToNow("data-ac-home") : `<span class="muted">${esc(windowText(ats.window))}</span>`;
   const mine = sessions().filter((s) => (s.auth_ids || []).includes(a.id));
   const active = mine.filter((s) => Date.now() - Date.parse(s.last_seen) < 10 * 60e3);
   const resets = resetTable([a], { flat: true });
-  const stateLine = st.kind === "blocked" || st.kind === "error" ? `<div class="banner">${esc(st.text)}${st.detail && st.detail !== st.text ? ": " + esc(st.detail) : ""}</div>` : "";
+  const stateLine = stateBanner(a);
 
   const html = `
     <div class="bar">
@@ -96,10 +137,10 @@ export function view(ctx) {
     </div>
     <div class="body">
       ${stateLine}
-      ${region("ac|limits", `${limitBlock("Week", lim.week, st, trajectory(allowanceSeries(a.id, true)))}${limitBlock("5 hours", lim.short, st, accountTrajectory(a.id, false))}${lim.extra.map((m) => limitBlock(esc(m.title), m, st, null)).join("")}${planBlock(a)}`, "div", `class="limits"`)}
+      ${region("ac|limits", `${limitBlocks(a)}${planBlock(a)}`, "div", `class="limits"`)}
       ${region("ac|resets", resets.html ? `<div class="sec"><div class="sech"><div class="t"><b>${resets.count === 1 ? "1 reset" : resets.count + " resets"} ready to use</b><span class="muted">Clears a limit before it resets by itself. Each works once.</span></div><a class="linkbtn" href="#/resets">All resets ${icon("chevronRight", 14)}</a></div>${resets.html}</div>` : "", "div", `style="display:contents"`)}
       <div class="activity">
-        <div class="head"><div class="t"><b>Allowance left</b>${region("ac|end", aend, "div", `style="display:contents"`)}</div>${seg([{ id: "week", label: "Week" }, { id: "5h", label: "5 hours" }], long ? "week" : "5h", "data-ac-window", "bare")}</div>
+        <div class="head"><div class="t"><b>Allowance left</b>${region("ac|end", aend, "div", `style="display:contents"`)}</div>${wins.length > 1 ? seg(wins, win, "data-ac-window", "bare") : ""}</div>
         ${allowance.html}
       </div>
       ${strip.html}

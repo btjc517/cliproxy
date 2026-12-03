@@ -1126,11 +1126,11 @@ func (s *SessionAffinitySelector) Pick(ctx context.Context, provider, model stri
 // over. When no credential is out of the allowance, or none could take over,
 // routing is unchanged: the highest tier, and every binding kept.
 func modelAllowanceRouting(available []*Auth, model string, now time.Time) (candidates []*Auth, keeps func(*Auth) bool) {
-	open, anySpent := defaultRoutingState.modelAllowanceOpen(available, model, now)
-	if !anySpent || len(open) == 0 {
-		return highestPriorityAuths(available), func(*Auth) bool { return true }
+	candidates, moved := defaultRoutingState.allowanceTier(available, model, now)
+	if !moved {
+		return candidates, func(*Auth) bool { return true }
 	}
-	return highestPriorityAuths(open), func(auth *Auth) bool {
+	return candidates, func(auth *Auth) bool {
 		_, spent := defaultRoutingState.modelAllowanceSpent(auth.ID, auth.Provider, model, now)
 		return !spent
 	}
