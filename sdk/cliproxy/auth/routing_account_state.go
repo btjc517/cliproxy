@@ -97,15 +97,27 @@ type routeLane struct {
 var signInFailure = regexp.MustCompile(`(?i)401|403|unauthor|invalid[ _-]grant|refresh|sign|login|expired|revoked`)
 
 // signInBlocked reports whether the credential cannot be used until someone
-// signs in again.
-func signInBlocked(auth *Auth) bool {
+// signs in again, and what says so. It covers what the accounts list calls a
+// persistent sign-in failure: a terminal unauthorized answer, an access token
+// that has expired without a refresh, or a failed refresh.
+func signInBlocked(auth *Auth, now time.Time) (detail string, blocked bool) {
 	if auth == nil {
-		return false
+		return "", false
 	}
+	message := strings.TrimSpace(auth.StatusMessage)
 	if hasUnauthorizedAuthFailure(auth) {
-		return true
+		return message, true
 	}
-	return auth.Status == StatusError && signInFailure.MatchString(auth.StatusMessage)
+	if exp, ok := auth.AccessTokenExpirationTime(); ok && !exp.IsZero() && !exp.After(now) {
+		if message == "" {
+			message = "The access token expired and has not been renewed"
+		}
+		return message, true
+	}
+	if strings.EqualFold(message, "token expired") || (auth.Status == StatusError && signInFailure.MatchString(message)) {
+		return message, true
+	}
+	return "", false
 }
 
 // lanesFor lists the kinds of work a provider's accounts are judged for and
@@ -169,11 +181,12 @@ func accountState(auth *Auth, account *accountRouting, lanes []routeLane, now ti
 	}
 
 	blocked := true
+	signInDetail, signIn := signInBlocked(auth, now)
 	switch {
 	case auth.Disabled || auth.Status == StatusDisabled:
 		state.Code, state.Text = AccountStateOff, "Off"
-	case signInBlocked(auth):
-		state.Code, state.Text, state.Detail = AccountStateSignIn, "Sign-in blocked", strings.TrimSpace(auth.StatusMessage)
+	case signIn:
+		state.Code, state.Text, state.Detail = AccountStateSignIn, "Sign-in blocked", signInDetail
 	default:
 		blocked = false
 	}

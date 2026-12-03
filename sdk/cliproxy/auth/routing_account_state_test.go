@@ -203,3 +203,27 @@ func TestReserveAccountIsNotStandbyWhenItIsAllThatIsLeft(t *testing.T) {
 		t.Fatalf("lanes = %+v", view.Lanes)
 	}
 }
+
+// An access token that expired without a refresh needs a sign-in, whatever
+// message the credential carries. After a restart it carries none.
+func TestExpiredAccessTokenReadsAsSignInBlocked(t *testing.T) {
+	state := newTestRoutingState(routerTestNow)
+	expired := routerTestAuth("a-expired", "claude", "expired@example.com")
+	expired.Metadata["access_token"] = "not-a-jwt"
+	expired.Metadata["expired"] = routerTestNow.Add(-time.Hour).Format(time.RFC3339)
+	expired.Status, expired.Unavailable = StatusError, true
+	if _, ok := expired.AccessTokenExpirationTime(); !ok {
+		t.Fatalf("the test credential must carry an expiry")
+	}
+	fresh := routerTestAuth("b-fresh", "claude", "fresh@example.com")
+	fresh.Metadata["access_token"] = "not-a-jwt"
+	fresh.Metadata["expired"] = routerTestNow.Add(time.Hour).Format(time.RFC3339)
+
+	view := state.Dashboard([]*Auth{expired, fresh}, routerTestNow)
+	if got := view.Accounts[expired.ID].State; got.Code != AccountStateSignIn || got.Usable || got.Detail == "" {
+		t.Fatalf("expired = %+v, want sign-in blocked with a reason", got)
+	}
+	if got := view.Accounts[fresh.ID].State; got.Code != AccountStateReady || !got.Usable {
+		t.Fatalf("fresh = %+v, want ready", got)
+	}
+}
