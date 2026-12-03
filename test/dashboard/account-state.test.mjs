@@ -285,3 +285,21 @@ test('the Accounts table fits a 1440px window with every column shown', async ()
   const needed = 48 + (columns - 1) * 16 + widths.reduce((a, b) => a + b, 0) + 160;
   assert.ok(needed <= 1198, `the table needs ${needed}px`);
 });
+
+test('an Allowance row says why its account is not counted as working', () => {
+  // The group says "1 of 5 working for Fable". A row with week left and a
+  // sliver of Fable left must say it is out for Fable, not forecast its week
+  // as if it were working.
+  pool();
+  const ctx = panelContext({ key: 'why-test', window: { start: now - HOUR, end: now + 3 * HOUR }, range: null }, accountScope());
+  const html = tableHtml({ columns: ['weekLeft', 'perDay', 'heading', 'nextReset'] }, ctx);
+  const row = (id) => text(html.split(`data-row-acct="${id}">`)[1].split('<div class="tr ')[0]);
+  assert.match(row('fableout'), /31% 2% .*Fable week used up Back /);
+  assert.doesNotMatch(row('fableout'), /Lasts to reset|Runs out/);
+  assert.match(row('weekout'), /Week used up/);
+  assert.match(row('reserve'), /Fable week used up/);
+  assert.doesNotMatch(row('ready'), /used up/);
+  // Counted rows and working rows agree: one row without a reason, one working.
+  const working = ['ready', 'fableout', 'weekout', 'refused', 'reserve'].filter((id) => !/used up|Refused|cancelled|blocked/i.test(row(id)));
+  assert.deepEqual(working, ['ready']);
+});

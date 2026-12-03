@@ -153,19 +153,26 @@ function nextBillHtml(a) {
 
 // Where an account's week is heading, and under it what follows: after a
 // used-up week, how the next one goes at the same rate.
-function headingFor(l, now) {
+// st: what the account can do for the kind of work its group counts. An
+// account that is out for that work while its week has room (its Fable
+// allowance is spent, say) would otherwise read as a week still running:
+// it says what stops it and when it is back, in the words of every screen.
+function headingFor(l, now, st) {
   const tr = l.tr;
+  const two = (main, sub) => `<span class="two"><span>${main}</span>${sub ? `<span class="muted">${esc(sub)}</span>` : ""}</span>`;
+  const out = st && st.kind !== "ready" && st.text ? st : null;
+  if (out && !tr.usedUp && !tr.blockedByWeek) return two(warnState(out.text), out.until && !/ until /.test(out.text) ? "Back " + fullTime(out.until) : "");
   if (tr.blockedByWeek) return warnState("Weekly limit used up");
   if (tr.rate == null && !tr.usedUp) return `<span class="muted">Too few readings yet</span>`;
   let main, sub = "";
-  if (tr.usedUp) main = warnState("Used up");
+  if (tr.usedUp) main = warnState(out ? out.text : "Used up");
   else if (tr.runsOut) main = warnState("Runs out " + fullTime(tr.runsOut));
   else main = "Lasts to reset";
   if (tr.usedUp && tr.reset > now && tr.rate > 0 && l.period) {
-    const out = tr.reset + (100 / tr.rate) * 3600e3;
-    sub = out < tr.reset + l.period ? "Runs out " + fullTime(out) : `${Math.max(0, Math.round(100 - tr.rate * (l.period / 3600e3)))}% left at next reset`;
+    const end = tr.reset + (100 / tr.rate) * 3600e3;
+    sub = end < tr.reset + l.period ? "Runs out " + fullTime(end) : `${Math.max(0, Math.round(100 - tr.rate * (l.period / 3600e3)))}% left at next reset`;
   } else if (!tr.usedUp && !tr.runsOut && tr.leftAtReset != null) sub = `About ${Math.round(tr.leftAtReset)}% left at reset`;
-  return `<span class="two"><span>${main}</span>${sub ? `<span class="muted">${esc(sub)}</span>` : ""}</span>`;
+  return two(main, sub);
 }
 
 function acctCell(a, w) {
@@ -251,14 +258,14 @@ export function tableHtml(view, ctx) {
     return out;
   };
 
-  const allowCell = (l, c) => {
+  const allowCell = (l, c, a) => {
     const field = (html) => cell(c.w, html, c.r, c.cls, c.label);
     if (!l) return field(dash);
     if (c.id === "shortLeft" || c.id === "fableLeft") return field(meter(l.tr.leftNow, l.color));
     if (c.id === "shortReset") return field(l.tr.blockedByWeek ? `<span class="muted">Weekly limit used up</span>` : l.tr.reset > now ? esc(fullTime(l.tr.reset)) : dash);
     if (c.id === "weekLeft") return field(meter(l.tr.usedUp ? 0 : l.tr.leftNow, l.color));
     if (c.id === "perDay") return field(l.tr.rate == null ? dash : esc(pctRate(l.tr.rate * 24)));
-    if (c.id === "heading") return field(headingFor(l, now));
+    if (c.id === "heading") return field(headingFor(l, now, a ? status(a) : null));
     if (c.id === "nextReset") return field(l.tr.reset > now ? esc(fullTime(l.tr.reset)) : dash);
     if (c.id === "leftAt") { const v = leftAt(l, r.end, now); return field(v == null ? dash : meter(v, l.color)); }
     if (c.id === "usedIn") { const u = allowanceRange(l.ser, l.tr, now, r.start, r.end); return field(u?.used == null ? dash : Math.round(u.used) + "%"); }
@@ -307,7 +314,7 @@ export function tableHtml(view, ctx) {
     if (blocked) msgs.allow = status(a).kind === "off" ? `<span class="muted">${esc(blocked)}</span>` : warnState(blocked);
     else if (hasAllow && !l && !short) msgs.allow = "No allowance reading yet";
     if (pv?.none) { const extra = deadText.get(a.provider); msgs.perf = `No requests${extra ? ", " + esc(extra) : ""}`; }
-    const html = cellsFor(msgs, (c, g) => (g === "allow" ? allowCell(c.id === "shortLeft" || c.id === "shortReset" ? short : c.id === "fableLeft" ? fables.get(a.id) : l, c) : g === "plan" ? planCell(a, c) : g === "perf" ? perfCell(c, pv) : usageCell(c, sums?.per[a.id])));
+    const html = cellsFor(msgs, (c, g) => (g === "allow" ? allowCell(c.id === "shortLeft" || c.id === "shortReset" ? short : c.id === "fableLeft" ? fables.get(a.id) : l, c, a) : g === "plan" ? planCell(a, c) : g === "perf" ? perfCell(c, pv) : usageCell(c, sums?.per[a.id])));
     return `<div class="tr row" data-row-acct="${esc(a.id)}">${acctCell(a, acctW)}${html}</div>`;
   };
   // Claude and Codex are two pools used apart, so each gets its own group
