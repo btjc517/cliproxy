@@ -9,7 +9,7 @@ globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} }
 globalThis.window = { addEventListener() {}, dispatchEvent() {} };
 const { S, state, status, limits, lanes, lane, queue, left } = await import('../../internal/api/dashboard/core.js');
 const { accountsTable, stateCell, leftCell } = await import('../../internal/api/dashboard/screens/acctrow.js');
-const { model, available } = await import('../../internal/api/dashboard/screens/timeline.js');
+const { model, available, holdText } = await import('../../internal/api/dashboard/screens/timeline.js');
 const { availability, allowanceLines, leftAt, buildPanel, panelContext } = await import('../../internal/api/dashboard/screens/panels.js');
 const { tableHtml } = await import('../../internal/api/dashboard/screens/telemetry.js');
 const { accountScope } = await import('../../internal/api/dashboard/core.js');
@@ -169,6 +169,17 @@ test('every reset an account holds is named and usable from its row', () => {
   // Two of a kind are counted, not hidden behind one tag.
   S.data.router.accounts.fableout.resets.push({ id: 'f2', title: 'Fable reset', left: 1, total: 1, usable_now: true, clears_titles: ['Fable week'], advice: { action: 'hold' } });
   assert.match(accountsTable(new Set(['fableout'])).html, />2 Fable resets</);
+});
+
+test('the timeline names a held account in the words its row uses', () => {
+  pool();
+  const fr = { start: now - DAY, end: now + 30 * DAY };
+  const a = S.data.accounts.find((x) => x.id === 'fableout');
+  const m = model({ ...a, provider: 'claude', priority: 0, mode: 'rotation' }, now, fr);
+  // 2% of Fable is left, but the proxy counts the Fable week as used up.
+  assert.ok(m.hold);
+  assert.equal(holdText(m, now), status({ ...a, provider: 'claude' }, 'fable').text);
+  assert.equal(holdText(m, now), 'Fable week used up');
 });
 
 test('rows keep one order however the proxy lists the accounts', () => {

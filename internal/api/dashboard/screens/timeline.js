@@ -166,12 +166,12 @@ export function available(m, t, now) {
   return v > 0;
 }
 
-// The warning for a hold: resting until a time while allowance is left,
-// used up when there is none, or unavailable with no recovery time.
+// The warning for a hold, in the words the account's row uses: the limit
+// that is used up, resting until a time, or unavailable with no time back.
 export function holdText(m, now) {
   const to = m.hold[1];
   if (to === Infinity) return m.st.text || "Unavailable";
-  if (m.now == null || m.now <= 0) return m.st.kind === "usedup" || m.now === 0 ? "Used up" : m.st.text;
+  if (m.st.kind === "usedup") return m.st.text || "Used up";
   return "Resting until " + (to - now < 6 * 864e5 ? weekdayTime(to) : day(to) + " " + clock(to));
 }
 
@@ -426,7 +426,7 @@ export function timeline(accts) {
         const m = rows[Number(el.dataset.row)];
         const val = m ? valueAt(m, t) : null;
         if (val == null) return null;
-        const note = held(m, t) ? (m.hold[1] === Infinity ? m.st.text || "Unavailable" : "Resting, not used for new sessions") : "";
+        const note = held(m, t) ? (m.hold[1] === Infinity ? m.st.text || "Unavailable" : (m.st.kind === "usedup" ? m.st.text || "Used up" : "Resting") + ", not used for new sessions") : "";
         const y = 1 - (44 - (Math.max(0, Math.min(100, val)) / 100) * 24) / 48;
         return {
           chip: val <= 0 ? "Out" : Math.round(val) + "%",
