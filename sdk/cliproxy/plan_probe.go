@@ -17,6 +17,11 @@ var claudeProfileURL = "https://api.anthropic.com/api/oauth/profile"
 // subscription's start changes only when it is cancelled and bought again.
 const planProbeMaxAge = 24 * time.Hour
 
+// planRecheckAge is how old the facts may get for an account the provider
+// refuses or whose subscription it reports as over, so a plan that lapses or
+// is bought again shows within the hour.
+const planRecheckAge = time.Hour
+
 // probeClaudePlans reads when each signed-in Claude account's subscription
 // started, once a day, so the dashboard can show when it bills next.
 func (s *Service) probeClaudePlans(ctx context.Context) {
@@ -31,7 +36,11 @@ func (s *Service) probeClaudePlans(ctx context.Context) {
 		if auth == nil || auth.Disabled || !strings.EqualFold(auth.Provider, "claude") || claudeOAuthToken(auth) == "" {
 			continue
 		}
-		if !state.NeedsPlanReading(auth.ID, time.Now(), planProbeMaxAge) {
+		maxAge := planProbeMaxAge
+		if state.PlanInDoubt(auth.ID, time.Now()) {
+			maxAge = planRecheckAge
+		}
+		if !state.NeedsPlanReading(auth.ID, time.Now(), maxAge) {
 			continue
 		}
 		if errProbe := s.readClaudePlan(ctx, auth); errProbe != nil {

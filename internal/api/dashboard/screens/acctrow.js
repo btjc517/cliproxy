@@ -17,7 +17,7 @@ const back = (t) => (t ? "back " + (isToday(t) ? clock(t) : resetShort(t)) : "")
 
 // States with no reading worth drawing: the account is off, or the provider
 // is turning it away, so a bar would promise allowance nobody can use.
-const noReading = (s) => s.code === "off" || s.code === "sign_in" || s.code === "refused" || s.code === "error";
+const noReading = (s) => s.code === "off" || s.code === "no_plan" || s.code === "sign_in" || s.code === "refused" || s.code === "error";
 
 // The account's state in one line: a dot, a few words, and when it changes.
 //   on: serving sessions; idle: ready; part: out of one kind of work;
@@ -28,6 +28,8 @@ export function stateCell(a, opts = {}) {
   const warn = (text, title = "") => `<span class="state" title="${esc(title || text)}">${warnIcon(14)}<span class="clamp">${esc(text)}</span></span>`;
   switch (s.code) {
     case "off": return line("off", "Off");
+    // A plan that was cancelled is a choice, not a fault: it reads like Off.
+    case "no_plan": return line("off", s.text, "", (s.detail ? s.detail + ". " : "") + "Used again once the plan is active.");
     case "sign_in":
     case "error":
       // The way back in sits on the row that needs it.
@@ -115,15 +117,17 @@ export function accountsTable(keep, { extra = [], reauth = false, weekResets = t
   // A column for a limit only when some account has that limit.
   const hasFable = shown.some((a) => lims.get(a.id).fable);
   const hasShort = shown.some((a) => lims.get(a.id).short);
+  // Widths are what each column holds, no more: with every column shown the
+  // table must still fit a 1440px window without scrolling sideways.
   const cols = [
     { label: "", w: 16, cls: "ic" },
     { label: "Account" },
     { label: "Now", w: 232 },
-    ...(hasFable ? [{ label: "Fable left", w: 116 }] : []),
-    { label: "Week left", w: 116 },
+    ...(hasFable ? [{ label: "Fable left", w: 104 }] : []),
+    { label: "Week left", w: 104 },
     ...(weekResets ? [{ label: "Week resets", w: 96 }] : []),
-    ...(hasShort ? [{ label: "5 hours left", w: 116 }] : []),
-    { label: "Resets to use", w: 176 },
+    ...(hasShort ? [{ label: "5 hours left", w: 104 }] : []),
+    { label: "Resets to use", w: 148 },
     ...extra.map(({ label, w, r, cls }) => ({ label, w, r, cls })),
   ];
   const rows = [];

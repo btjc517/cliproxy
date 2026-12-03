@@ -10,7 +10,7 @@ globalThis.window = { addEventListener() {}, dispatchEvent() {} };
 const { S, state, status, limits, lanes, lane, queue, left } = await import('../../internal/api/dashboard/core.js');
 const { accountsTable, stateCell, leftCell } = await import('../../internal/api/dashboard/screens/acctrow.js');
 const { model, available, holdText } = await import('../../internal/api/dashboard/screens/timeline.js');
-const { availability, allowanceLines, leftAt, buildPanel, panelContext } = await import('../../internal/api/dashboard/screens/panels.js');
+const { availability, allowanceLines, leftAt, buildPanel, panelContext, countsText } = await import('../../internal/api/dashboard/screens/panels.js');
 const { tableHtml } = await import('../../internal/api/dashboard/screens/telemetry.js');
 const { accountScope } = await import('../../internal/api/dashboard/core.js');
 
@@ -226,4 +226,62 @@ test('the key prompt says where the management key is kept', async () => {
   assert.equal(keyHome(), "It is kept on desktop-home, in the proxy's secrets folder, in the file mgmt-key.");
   S.data = {};
   assert.match(keyHome(), /^It is kept on the proxy's machine,/);
+});
+
+test('a cancelled plan reads quietly as no plan, never as an error', () => {
+  pool();
+  const id = 'refused';
+  S.data.router.accounts[id].state = { code: 'no_plan', text: 'Plan cancelled', detail: 'The provider reports this subscription as canceled and turns its sign-in away', usable: false,
+    lanes: [laneOf('fable', false, 1, { reason: 'Plan cancelled' }), laneOf('other', false, 1, { reason: 'Plan cancelled' })] };
+  S.data.accounts.find((a) => a.id === id).plan = { ended: true };
+  const a = acct(id);
+  assert.equal(status(a).kind, 'off', 'the same kind as an account turned off');
+  const cell = stateCell(a);
+  assert.match(text(cell), /^Plan cancelled$/);
+  assert.doesNotMatch(cell, /class="state"/, 'no warning mark');
+  // No bar for allowance nobody can use, and the queue puts it last.
+  assert.equal(text(leftCell(a, limits(a).week)), '–');
+  assert.equal(queue('claude').rest.at(-1).id, id);
+});
+
+test('working accounts are counted per provider, not as one sum', () => {
+  assert.equal(countsText([{ provider: 'claude', have: 1, total: 6 }, { provider: 'codex', have: 2, total: 2 }]), '1 of 6 Claude · 2 of 2 Codex');
+  assert.equal(countsText([{ provider: 'claude', have: 3, total: 6 }, { provider: 'codex', have: 0, total: 0 }]), '3 of 6');
+});
+
+test('the Allowance table keeps Claude and Codex in their own groups, Claude first', () => {
+  pool();
+  const ctx = panelContext({ key: 'group-test', window: { start: now - HOUR, end: now + 3 * HOUR }, range: null }, accountScope());
+  const html = tableHtml({ columns: ['weekLeft', 'perDay', 'heading', 'nextReset', 'resets'] }, ctx);
+  const order = [...html.matchAll(/data-group="(\w+)"|data-row-acct="(\w+)"/g)].map((m) => m[1] ? 'group:' + m[1] : m[2]);
+  assert.equal(order[0], 'group:claude');
+  const codexAt = order.indexOf('group:codex');
+  assert.ok(codexAt > 0, 'Codex has its own heading');
+  assert.deepEqual(order.slice(codexAt + 1), ['codex'], 'every Codex account sits under it, and only those');
+  assert.ok(!order.slice(0, codexAt).includes('codex'));
+  assert.match(text(html.split('data-group="codex">')[1].split('<div class="tr ')[0]), /^Codex 1 of 1 working$/);
+  // A cancelled plan fills the allowance columns quietly, with no warning mark.
+  S.data.router.accounts.refused.state = { code: 'no_plan', text: 'Plan cancelled', usable: false, lanes: [laneOf('fable', false, 1, { reason: 'Plan cancelled' }), laneOf('other', false, 1, { reason: 'Plan cancelled' })] };
+  const again = tableHtml({ columns: ['weekLeft', 'perDay', 'heading', 'nextReset', 'resets'] }, ctx);
+  const row = again.split('data-row-acct="refused">')[1].split('<div class="tr ')[0];
+  assert.match(text(row), /Plan cancelled/);
+  assert.doesNotMatch(row, /class="state/);
+  // One provider picked: no heading.
+  const solo = panelContext({ key: 'group-test-solo', window: { start: now - HOUR, end: now + 3 * HOUR }, range: null }, { ...accountScope(), ids: ['codex'], shown: accountScope().shown.filter((a) => a.id === 'codex') });
+  assert.doesNotMatch(tableHtml({ columns: ['weekLeft', 'nextReset'] }, solo), /data-group=/);
+});
+
+test('the Accounts table fits a 1440px window with every column shown', async () => {
+  // The page gives a table 1198px at 1440 (232px of sidebar and frame). A row
+  // is 48px of padding, a 16px gap between columns, the fixed columns and at
+  // least 160px for the account name. Wider than that scrolls sideways.
+  pool();
+  const { view } = await import('../../internal/api/dashboard/screens/accounts.js');
+  const head = view({}).html.split('class="tr head"')[1].split('</div></div>')[0];
+  const widths = [...head.matchAll(/width:(\d+)px/g)].map((m) => Number(m[1]));
+  const columns = (head.match(/class="c /g) || []).length;
+  const flexible = columns - widths.length;
+  assert.equal(flexible, 1, 'only the account name stretches');
+  const needed = 48 + (columns - 1) * 16 + widths.reduce((a, b) => a + b, 0) + 160;
+  assert.ok(needed <= 1198, `the table needs ${needed}px`);
 });

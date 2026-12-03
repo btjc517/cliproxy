@@ -6,6 +6,7 @@ import {
   providerTitle, accountScope, setAccountSelection, warnState, status, plan, planDay,
 } from "../core.js";
 import { accountColor, readAt } from "./common.js";
+import { laneCount } from "./acctrow.js";
 import { accountPicker, bindAccountPicker } from "./account-picker.js";
 import { pctRate, allowanceRange, resetsUntil, hasAllowance, blockedText } from "./burn.js";
 import { PANELS, panelHtml, buildPanel, panelContext, snapGrid, allowanceLines, leftAt, availability, loadSelection } from "./panels.js";
@@ -294,20 +295,29 @@ export function tableHtml(view, ctx) {
   const perfCell = (c, vals) => cell(c.w, vals ? esc(vals[c.id]) : dash, c.r, c.cls);
 
   const ordered = hasAllow ? allowanceOrder(sc.shown, lines, shorts) : sc.shown;
-  const rows = ordered.map((a) => {
+  const rowFor = (a) => {
     const l = hasAllow ? lines.get(a.id) : null;
     const short = hasAllow ? shorts.get(a.id) : null;
     const pv = perfCols.length ? perfVals({ some: false, prov: a.id, ids: [a.id] }) : null;
     const msgs = {};
     // An account that cannot be used says why across its allowance columns:
     // its last reading is not allowance anyone can use.
+    // Off and a cancelled plan are choices, so they read quietly.
     const blocked = hasAllow ? blockedText(a.id) : "";
-    if (blocked) msgs.allow = warnState(blocked);
+    if (blocked) msgs.allow = status(a).kind === "off" ? `<span class="muted">${esc(blocked)}</span>` : warnState(blocked);
     else if (hasAllow && !l && !short) msgs.allow = "No allowance reading yet";
     if (pv?.none) { const extra = deadText.get(a.provider); msgs.perf = `No requests${extra ? ", " + esc(extra) : ""}`; }
     const html = cellsFor(msgs, (c, g) => (g === "allow" ? allowCell(c.id === "shortLeft" || c.id === "shortReset" ? short : c.id === "fableLeft" ? fables.get(a.id) : l, c) : g === "plan" ? planCell(a, c) : g === "perf" ? perfCell(c, pv) : usageCell(c, sums?.per[a.id])));
     return `<div class="tr row" data-row-acct="${esc(a.id)}">${acctCell(a, acctW)}${html}</div>`;
-  });
+  };
+  // Claude and Codex are two pools used apart, so each gets its own group
+  // with its own count, Claude first. One provider needs no heading.
+  const provs = ["claude", "codex"].filter((p) => ordered.some((a) => a.provider === p));
+  const rows = [];
+  for (const p of provs) {
+    if (provs.length > 1) rows.push(`<div class="tr group" data-group="${p}"><div class="c g">${logo(p)}<span class="ui strong">${esc(providerTitle(p))}</span>${laneCount(p)}</div></div>`);
+    rows.push(...ordered.filter((a) => a.provider === p).map(rowFor));
+  }
   // An All accounts row under usage and performance columns, never under allowance.
   if (!hasAllow && sc.shown.length > 1) {
     const pv = perfCols.length ? perfVals(sc) : null;
@@ -325,8 +335,10 @@ export function tableHtml(view, ctx) {
     }
   }
   if (!sc.shown.length) rows.push(`<div class="empty">No accounts picked.</div>`);
-  const weights = { weekLeft: .85, fableLeft: .85, shortLeft: .85, shortReset: 1.2, perDay: .75, heading: 2, nextReset: 1.2, nextBill: 1.2, resets: .8, leftAt: 1, usedIn: 1, resetsIn: 3 };
-  const grid = compact ? ` style="--table-columns:minmax(0,2.4fr) ${shownCols.map((c) => `minmax(0,${weights[c.id] || 1}fr)`).join(" ")}"` : "";
+  // Shares of the width, sized to what each column holds: the Resets column
+  // carries up to two named resets side by side.
+  const weights = { weekLeft: .85, fableLeft: .85, shortLeft: .85, shortReset: 1.2, perDay: .7, heading: 1.7, nextReset: 1.3, nextBill: 1.15, resets: 1.5, leftAt: 1, usedIn: 1, resetsIn: 3 };
+  const grid = compact ? ` style="--table-columns:minmax(0,2.2fr) ${shownCols.map((c) => `minmax(0,${weights[c.id] || 1}fr)`).join(" ")}"` : "";
   return `<div class="ttbl${compact ? " compact" : ""}" role="table"${grid}>${head}${rows.join("")}</div>`;
 }
 

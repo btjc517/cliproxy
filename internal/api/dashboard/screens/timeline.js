@@ -241,7 +241,7 @@ function rowHtml(m, color, fr, now, idx) {
   const nowX = fr.x(now);
   if (k === "blocked") over += warnLab(nowX, "Sign-in blocked, no usage data");
   else if (k === "error") over += warnLab(nowX, m.st.text || "Error");
-  else if (k === "off") over += lab(nowX, "Off, never used");
+  else if (k === "off") over += lab(nowX, m.st.code === "no_plan" ? m.st.text : "Off, never used");
   else if (k === "noreading") over += m.hold ? warnLab(nowX, holdText(m, now)) : lab(nowX, "No reading yet");
   else {
     const cur = m.outs.find(([a, b]) => a <= now && b > now);

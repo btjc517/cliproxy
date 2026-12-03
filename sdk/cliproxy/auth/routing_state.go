@@ -25,6 +25,9 @@ const (
 	// refusalQuarantine is how long a credential the provider refused stays out
 	// of new placements, unless it answers successfully in the meantime.
 	refusalQuarantine = 6 * time.Hour
+	// endedPlanRetry is how long an account with no plan stays out after the
+	// provider last turned it away, before one request is tried again.
+	endedPlanRetry = 24 * time.Hour
 	// activeSessionWindow is how recently a session must have sent a request to
 	// count as active on its credential.
 	activeSessionWindow = 15 * time.Minute
@@ -433,10 +436,10 @@ func upstreamErrorCode(err *Error) string {
 	return truncateString(strings.TrimSpace(err.Code), 64)
 }
 
-// refusedReason reports whether the provider recently refused the credential
-// outright (402, or 403 with a permission error) and has not accepted it since.
-func (h AccountHealth) refusedReason(now time.Time) (string, bool) {
-	if h.LastFailureAt.IsZero() || !h.LastFailureAt.After(h.LastSuccessAt) || now.Sub(h.LastFailureAt) >= refusalQuarantine {
+// refusal reports whether the provider's last answer to the credential was an
+// outright refusal (402, or 403 with a permission error), however long ago.
+func (h AccountHealth) refusal() (string, bool) {
+	if h.LastFailureAt.IsZero() || !h.LastFailureAt.After(h.LastSuccessAt) {
 		return "", false
 	}
 	switch h.LastFailureStatus {
@@ -456,6 +459,53 @@ func (h AccountHealth) refusedReason(now time.Time) (string, bool) {
 	return reason, true
 }
 
+// refusedReason reports whether the provider recently refused the credential
+// outright and has not accepted it since.
+func (h AccountHealth) refusedReason(now time.Time) (string, bool) {
+	reason, refused := h.refusal()
+	if !refused || now.Sub(h.LastFailureAt) >= refusalQuarantine {
+		return "", false
+	}
+	return reason, true
+}
+
+// planRefusal reports whether the provider's last answer was the one it gives
+// an account with no subscription: payment required, or a sign-in that is not
+// allowed for the organization. Any other refusal can hit a paid account.
+func (h AccountHealth) planRefusal() bool {
+	if _, refused := h.refusal(); !refused {
+		return false
+	}
+	return h.LastFailureStatus == http.StatusPaymentRequired || strings.Contains(strings.ToLower(h.LastFailureCode), "oauth_not_allowed")
+}
+
+// refusedReason reports whether the provider refuses the account: a recent
+// refusal, or an older one while its plan is over. An account whose plan has
+// ended is not tried again every few hours. It stays out until the provider
+// reports the plan as active, which the plan probe reads hourly for such an
+// account, and one request is tried each endedPlanRetry in case that report
+// is wrong.
+func (a *accountRouting) refusedReason(now time.Time) (string, bool) {
+	if a == nil {
+		return "", false
+	}
+	if reason, refused := a.Health.refusedReason(now); refused {
+		return reason, true
+	}
+	if a.noPlan() && now.Sub(a.Health.LastFailureAt) < endedPlanRetry {
+		return a.Health.refusal()
+	}
+	return "", false
+}
+
+// noPlan reports whether the account has no subscription to use: the provider
+// says the plan is over and last turned the sign-in away for that reason. A
+// plan cancelled but still inside the time already paid for keeps answering,
+// and is not counted.
+func (a *accountRouting) noPlan() bool {
+	return a != nil && a.Plan != nil && a.Plan.Ended() && a.Health.planRefusal()
+}
+
 // RefusedReason reports whether the provider recently refused the credential.
 func (s *RoutingState) RefusedReason(authID string, now time.Time) (string, bool) {
 	if s == nil {
@@ -467,7 +517,7 @@ func (s *RoutingState) RefusedReason(authID string, now time.Time) (string, bool
 	if account == nil {
 		return "", false
 	}
-	return account.Health.refusedReason(now)
+	return account.refusedReason(now)
 }
 
 // withoutRefused drops credentials the provider recently refused. When every

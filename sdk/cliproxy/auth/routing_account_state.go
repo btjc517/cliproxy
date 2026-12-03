@@ -10,11 +10,14 @@ import (
 // Account state codes. One code says what an account can do right now, and
 // every dashboard screen reads it instead of working it out again.
 const (
-	AccountStateReady       = "ready"
-	AccountStateReserve     = "reserve"
-	AccountStateOff         = "off"
-	AccountStateSignIn      = "sign_in"
-	AccountStateRefused     = "refused"
+	AccountStateReady   = "ready"
+	AccountStateReserve = "reserve"
+	AccountStateOff     = "off"
+	AccountStateSignIn  = "sign_in"
+	AccountStateRefused = "refused"
+	// AccountStateNoPlan is an account the provider turns away because its
+	// subscription is over. Nothing is wrong with it: it has no plan.
+	AccountStateNoPlan      = "no_plan"
 	AccountStateError       = "error"
 	AccountStateUsedUp      = "used_up"
 	AccountStateResting     = "resting"
@@ -191,9 +194,13 @@ func accountState(auth *Auth, account *accountRouting, lanes []routeLane, scored
 		blocked = false
 	}
 	if !blocked {
-		if _, refused := account.Health.refusedReason(now); refused {
+		if _, refused := account.refusedReason(now); refused {
 			blocked = true
 			state.Code, state.Text, state.Detail = AccountStateRefused, "Refused by the provider", account.Health.LastFailureCode
+			if account.noPlan() {
+				state.Code, state.Text = AccountStateNoPlan, account.Plan.EndedText()
+				state.Detail = "The provider reports this subscription as " + strings.ToLower(strings.TrimSpace(account.Plan.Status)) + " and turns its sign-in away"
+			}
 		}
 	}
 	codes := make([]string, 0, len(lanes))

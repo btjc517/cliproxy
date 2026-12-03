@@ -434,3 +434,66 @@ func TestExpiredAccessTokenReadsAsSignInBlocked(t *testing.T) {
 		t.Fatalf("fresh = %+v, want ready", got)
 	}
 }
+
+// A cancelled plan is not an error. Once the provider says the subscription
+// is over and turns the sign-in away for that reason, the account reads as
+// having no plan, and it stays out of use past the usual six hours.
+func TestCancelledPlanReadsAsNoPlanNotAsAnError(t *testing.T) {
+	state := newTestRoutingState(routerTestNow)
+	state.SetScorer("live", ScorerConfig{})
+	week := routerTestNow.Add(72 * time.Hour)
+	refusedAt := func(ago time.Duration, code string) AccountHealth {
+		at := routerTestNow.Add(-ago)
+		return AccountHealth{LastFailureAt: at, LastSuccessAt: at.Add(-time.Hour), LastFailureStatus: http.StatusForbidden, LastFailureCode: code}
+	}
+	const noSubscription = "oauth_not_allowed_for_organization"
+	var auths []*Auth
+	want := map[string]string{}
+	add := func(id, status string, health AccountHealth, code string) {
+		auth := routerTestAuth(id, "claude", id+"@example.com")
+		setMeter(state, id, "claude", Meter{Name: "7d", Utilization: 0.1, ResetAt: week})
+		state.accounts[id].Health = health
+		if status != "" {
+			state.accounts[id].Plan = &PlanFacts{StartedAt: routerTestNow.Add(-40 * 24 * time.Hour), Status: status, ObservedAt: routerTestNow.Add(-time.Hour)}
+		}
+		auths = append(auths, auth)
+		want[id] = code
+	}
+	// Turned away ten hours ago for having no subscription: out, and not an error.
+	add("a-cancelled", "canceled", refusedAt(10*time.Hour, noSubscription), AccountStateNoPlan)
+	// Cancelled, but still inside the time already paid for: it answers.
+	add("b-paid-up", "canceled", AccountHealth{LastSuccessAt: routerTestNow.Add(-time.Minute)}, AccountStateReady)
+	// Bought again: the old refusal no longer counts.
+	add("c-rebought", "active", refusedAt(10*time.Hour, noSubscription), AccountStateReady)
+	// A fresh refusal with an active plan is a real problem.
+	add("d-refused", "active", refusedAt(time.Minute, noSubscription), AccountStateRefused)
+	// Cancelled and paid up, refused for something else: a real problem while
+	// it is fresh, and tried again after the usual six hours, never stuck.
+	add("e-other-fresh", "canceled", refusedAt(time.Minute, "permission_error"), AccountStateRefused)
+	add("f-other-old", "canceled", refusedAt(10*time.Hour, "permission_error"), AccountStateReady)
+	// One request is tried again each day, in case the provider's word is wrong.
+	add("g-retry", "canceled", refusedAt(25*time.Hour, noSubscription), AccountStateReady)
+	// No plan facts at all, as for Codex: only the usual six hours apply.
+	add("h-no-facts", "", refusedAt(10*time.Hour, noSubscription), AccountStateReady)
+
+	view := state.Dashboard(auths, routerTestNow)
+	got := view.Accounts["a-cancelled"].State
+	if got.Text != "Plan cancelled" || got.Usable || !strings.Contains(got.Detail, "canceled") {
+		t.Fatalf("cancelled = %+v, want no plan", got)
+	}
+	skipped := map[string]bool{}
+	for _, candidate := range view.Rankings[0].Candidates {
+		skipped[candidate.AuthID] = candidate.Excluded
+	}
+	for id, code := range want {
+		if got := view.Accounts[id].State.Code; got != code {
+			t.Errorf("%s: code %q, want %q", id, got, code)
+		}
+		if wantSkipped := code != AccountStateReady; skipped[id] != wantSkipped {
+			t.Errorf("%s: the router skips it = %v, want %v", id, skipped[id], wantSkipped)
+		}
+	}
+	if !state.PlanInDoubt("a-cancelled", routerTestNow) || !state.PlanInDoubt("d-refused", routerTestNow) || state.PlanInDoubt("c-rebought", routerTestNow) {
+		t.Fatalf("a cancelled or refused account is read again within the hour, a working one is not")
+	}
+}

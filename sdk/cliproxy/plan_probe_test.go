@@ -66,3 +66,30 @@ func TestClaudePlanProbeKeepsLastFactsWhenTheReadFails(t *testing.T) {
 		t.Fatalf("a failed read replaced the last facts: %+v, %v", facts, ok)
 	}
 }
+
+// An account whose plan the provider reports as over is read again within the
+// hour, so buying the plan again shows the same hour.
+func TestEndedClaudePlanIsReadAgainWithinTheHour(t *testing.T) {
+	recorder, server := newResetTestServer(t, map[string]string{
+		"GET /api/oauth/profile": `{"organization":{"subscription_created_at":"2026-12-03T16:00:00Z","subscription_status":"active"}}`,
+	})
+	previous := claudeProfileURL
+	claudeProfileURL = server.URL + "/api/oauth/profile"
+	defer func() { claudeProfileURL = previous }()
+
+	ended := &coreauth.Auth{ID: "plan-probe-ended.json", Provider: "claude", Metadata: map[string]any{"access_token": "sk-ant-oat-test"}}
+	active := &coreauth.Auth{ID: "plan-probe-active.json", Provider: "claude", Metadata: map[string]any{"access_token": "sk-ant-oat-test"}}
+	service := resetTestService(t, ended, active)
+	state := coreauth.DefaultRoutingState()
+	twoHoursAgo := time.Now().Add(-2 * time.Hour)
+	state.ObservePlan(ended.ID, &coreauth.PlanFacts{StartedAt: twoHoursAgo.Add(-720 * time.Hour), Status: "canceled", ObservedAt: twoHoursAgo})
+	state.ObservePlan(active.ID, &coreauth.PlanFacts{StartedAt: twoHoursAgo.Add(-720 * time.Hour), Status: "active", ObservedAt: twoHoursAgo})
+
+	service.probeClaudePlans(context.Background())
+	if got := recorder.count("GET /api/oauth/profile"); got != 1 {
+		t.Fatalf("profile read %d times, want once, for the ended plan only", got)
+	}
+	if facts, _ := state.Plan(ended.ID); facts.Ended() || !facts.Active() {
+		t.Fatalf("the plan bought again should read as active: %+v", facts)
+	}
+}
