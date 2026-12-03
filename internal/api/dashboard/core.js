@@ -722,7 +722,7 @@ export function limits(acct) {
     for (const m of meters) {
       const reset = validTime(m.reset_at) ? Date.parse(m.reset_at) : 0;
       const role = meterRole(m);
-      const item = { name: m.name, role, used: (Number(m.utilization) || 0) * 100, reset: reset > Date.now() ? reset : 0, burn: m.burn_per_hour > 0 ? m.burn_per_hour * 100 : 0, title: m.title, readAt: Date.parse(validTime(m.observed_at)) || 0, windowMs: (Number(m.window_seconds) || 0) * 1000 };
+      const item = { name: m.name, role, used: (Number(m.utilization) || 0) * 100, reset: reset > Date.now() ? reset : 0, burn: m.burn_per_hour > 0 ? m.burn_per_hour * 100 : 0, title: m.title, readAt: Date.parse(validTime(m.observed_at)) || 0, windowMs: (Number(m.window_seconds) || 0) * 1000, spent: !!m.spent };
       if (m.long && m.reset_since_reading && primeSet().has(acct.provider)) Object.assign(item, { used: 0, reset: 0, notStarted: true });
       out.byName[m.name] = item;
       if (role === "week" && !out.week) out.week = item;
@@ -886,7 +886,7 @@ export function status(acct, key) {
   const base = { kind, code: s.code, text: resting(s.text, s.until), detail: s.detail, until: s.until, usable: s.usable };
   if (kind !== "ready") return base;
   const l = laneState(acct, key);
-  if (l && !l.usable) return { ...base, kind: /^(Resting|Unavailable)/.test(l.reason) ? "limited" : "usedup", text: resting(l.reason, l.until), until: l.until, lane: l.key };
+  if (l && !l.usable) return { ...base, kind: l.reason === "Error" ? "error" : /^(Resting|Unavailable)/.test(l.reason) ? "limited" : "usedup", text: resting(l.reason, l.until), until: l.until, lane: l.key };
   return { ...base, standby: !!l?.standby };
 }
 

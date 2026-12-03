@@ -61,6 +61,9 @@ type MeterView struct {
 	ResetSinceReading bool     `json:"reset_since_reading,omitempty"`
 	BurnPerHour       *float64 `json:"burn_per_hour,omitempty"`
 	Long              bool     `json:"long"`
+	// Spent reports that the router counts the window as used up until its
+	// reset, which can be a little before the reading reaches 100%.
+	Spent bool `json:"spent,omitempty"`
 }
 
 // RouterRanking is the scored selector's ranking for one provider.
@@ -136,6 +139,7 @@ func (s *RoutingState) Dashboard(auths []*Auth, now time.Time) RouterView {
 				ResetSinceReading: wasReset,
 				Long:              meterIsLong(meter),
 			}
+			_, meterView.Spent = meterSpent(*meter, now)
 			if !wasReset {
 				if rate, known := burnRate(account.History[meter.Name], now, meterBurnLookback(meter)); known {
 					meterView.BurnPerHour = &rate

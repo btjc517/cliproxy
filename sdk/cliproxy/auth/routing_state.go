@@ -247,7 +247,7 @@ func (s *RoutingState) loadLocked() {
 		if account.History == nil {
 			account.History = make(map[string][]MeterSample)
 		}
-		dropStaleSharedMeters(account)
+		dropStaleSharedMeters(account, time.Now())
 		s.accounts[authID] = account
 	}
 	s.decisions = append(state.Decisions, s.decisions...)
@@ -363,7 +363,7 @@ func (s *RoutingState) observeResult(result Result, headers http.Header, now tim
 		account.Health.LastFailureCode = upstreamErrorCode(result.Error)
 	}
 	mergeMeters(account, meters, model, now)
-	dropUnreportedMeters(account, meters)
+	dropStaleSharedMeters(account, now)
 	if len(meters) > 0 {
 		facts.LastModel = model
 		facts.ObservedAt = now

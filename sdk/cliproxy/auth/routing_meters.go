@@ -285,39 +285,17 @@ func meterRole(provider string, meter *Meter) string {
 // reported together, so a window missing from a day of readings is gone.
 const goneMeterAge = 24 * time.Hour
 
-// dropUnreportedMeters removes the shared windows a response no longer
-// carries. A provider that lifts a limit, as Anthropic and OpenAI did with
-// the 5-hour window, simply stops reporting it, and the last reading would
+// dropStaleSharedMeters removes a shared window the provider no longer
+// reports. A provider that lifts a limit, as Anthropic and OpenAI did with the
+// 5-hour window, simply stops reporting it, and the last reading would
 // otherwise stay on the account for good as a window that looks unused.
-// observed is what one response carried: only a response that reports some
-// shared window says anything about the others.
-func dropUnreportedMeters(account *accountRouting, observed map[string]*Meter) {
-	if account == nil {
-		return
-	}
-	reported := false
-	for name := range observed {
-		if isSharedMeterName(name) {
-			reported = true
-			break
-		}
-	}
-	if !reported {
-		return
-	}
-	for name := range account.Meters {
-		if isSharedMeterName(name) && observed[name] == nil {
-			delete(account.Meters, name)
-			delete(account.History, name)
-		}
-	}
-}
-
-// dropStaleSharedMeters removes a shared window whose reading is more than
-// goneMeterAge older than another shared window's on the same account. It
-// covers what dropUnreportedMeters cannot see: an account read only by the
-// usage probe, and readings stored before a limit was lifted.
-func dropStaleSharedMeters(account *accountRouting) {
+//
+// A window is gone when it has ended and its reading is more than
+// goneMeterAge older than another shared window's on the same account. One
+// response that leaves a window out proves nothing, since a refusal may carry
+// a single window, and a window whose reset is still ahead is never dropped:
+// its reading is what tells an early refill from a spent limit.
+func dropStaleSharedMeters(account *accountRouting, now time.Time) {
 	if account == nil {
 		return
 	}
@@ -328,7 +306,10 @@ func dropStaleSharedMeters(account *accountRouting) {
 		}
 	}
 	for name, meter := range account.Meters {
-		if meter != nil && isSharedMeterName(name) && newest.Sub(meter.ObservedAt) > goneMeterAge {
+		if meter == nil || !isSharedMeterName(name) || meter.ResetAt.After(now) {
+			continue
+		}
+		if newest.Sub(meter.ObservedAt) > goneMeterAge {
 			delete(account.Meters, name)
 			delete(account.History, name)
 		}
@@ -448,6 +429,19 @@ func familyAllowanceSpent(account *accountRouting, family string, now time.Time)
 		}
 	}
 	return Meter{}, false
+}
+
+// allowanceTier returns the credentials a new session of model is placed
+// among, out of the available ones of every priority tier: the highest tier,
+// or, when a credential is out of the model family's own allowance and
+// another can take over, the highest tier among those that still have it.
+// moved reports the second case.
+func (s *RoutingState) allowanceTier(available []*Auth, model string, now time.Time) (tier []*Auth, moved bool) {
+	open, anySpent := s.modelAllowanceOpen(available, model, now)
+	if !anySpent || len(open) == 0 {
+		return highestPriorityAuths(available), false
+	}
+	return highestPriorityAuths(open), true
 }
 
 // modelAllowanceOpen returns the candidates that can take a session of model

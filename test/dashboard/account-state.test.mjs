@@ -170,3 +170,18 @@ test('every reset an account holds is named and usable from its row', () => {
   S.data.router.accounts.fableout.resets.push({ id: 'f2', title: 'Fable reset', left: 1, total: 1, usable_now: true, clears_titles: ['Fable week'], advice: { action: 'hold' } });
   assert.match(accountsTable(new Set(['fableout'])).html, />2 Fable resets</);
 });
+
+test('a limit is drawn as used up only when the proxy says that limit is spent', () => {
+  // A spent 5-hour window with most of the week left: the account is used
+  // up, and it is the 5-hour limit that says so, never the week.
+  S.data = {
+    accounts: [{ id: 'a', provider: 'claude', email: 'a@example.test' }],
+    router: { mode: 'live', lanes: [{ provider: 'claude', key: 'all', usable: 0, total: 1 }], rankings: [],
+      accounts: { a: { state: { code: 'used_up', text: '5-hour window used up', usable: false, until: iso(now + HOUR), lanes: [{ key: 'all', usable: false, reason: '5-hour window used up', until: iso(now + HOUR), left: 0.8, meter: '7d', reset_at: iso(now + 4 * DAY) }] },
+        meters: [meter('5h', 'short', 1, { reset_at: iso(now + HOUR), spent: true }), meter('7d', 'week', 0.2, { reset_at: iso(now + 4 * DAY) })] } } },
+  };
+  const lim = limits(S.data.accounts[0]);
+  assert.equal(lim.short.spent, true);
+  assert.equal(lim.week.spent, false);
+  assert.equal(Math.round(left(lim.week)), 80);
+});

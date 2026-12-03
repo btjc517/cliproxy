@@ -196,34 +196,7 @@ func accountState(auth *Auth, account *accountRouting, lanes []routeLane, now ti
 			state.Code, state.Text, state.Detail = AccountStateRefused, "Refused by the provider", account.Health.LastFailureCode
 		}
 	}
-	if !blocked {
-		held, _, next := isAuthBlockedForModel(auth, "", now)
-		spent, isSpent := sharedMeterSpent(provider, account, now)
-		switch {
-		case held && next.After(now):
-			blocked = true
-			state.Until = next
-			if isSpent || auth.Quota.Exceeded || next.Sub(now) > longHoldMin {
-				state.Code, state.Text = AccountStateUsedUp, "Used up"
-				if isSpent {
-					state.Text = capitalize(meterTitle(provider, &spent)) + " used up"
-				}
-			} else {
-				state.Code, state.Text = AccountStateResting, "Resting"
-			}
-		case auth.Status == StatusError:
-			blocked = true
-			state.Code, state.Text, state.Detail = AccountStateError, "Error", strings.TrimSpace(auth.StatusMessage)
-		case held:
-			blocked = true
-			state.Code, state.Text = AccountStateUnavailable, "Unavailable"
-		case isSpent:
-			blocked = true
-			state.Until = spent.ResetAt
-			state.Code, state.Text = AccountStateUsedUp, capitalize(meterTitle(provider, &spent))+" used up"
-		}
-	}
-
+	codes := make([]string, 0, len(lanes))
 	for _, lane := range lanes {
 		view := AccountLaneView{Key: lane.Key, Title: lane.Title}
 		if binding, found := laneBinding(provider, account, lane.Model, now); found {
@@ -233,60 +206,67 @@ func accountState(auth *Auth, account *accountRouting, lanes []routeLane, now ti
 			}
 			view.Left, view.Meter, view.ResetAt = &left, binding.Name, binding.ResetAt
 		}
-		switch {
-		case blocked:
+		code := state.Code
+		if blocked {
 			view.Reason, view.Until = state.Text, state.Until
-		default:
-			if held, _, next := isAuthBlockedForModel(auth, lane.Model, now); held {
-				view.Reason = "Unavailable"
-				if next.After(now) {
-					view.Reason, view.Until = "Resting", next
-				}
-			} else if spent, isSpent := laneMeterSpent(provider, account, lane.Model, now); isSpent {
-				view.Reason, view.Until = capitalize(meterTitle(provider, &spent))+" used up", spent.ResetAt
-			} else {
-				view.Usable = true
-			}
+		} else {
+			code, view.Reason, view.Until = laneBlock(auth, provider, account, lane.Model, now)
+			view.Usable = code == ""
 		}
 		if view.Usable {
 			state.Usable = true
 		}
+		codes = append(codes, code)
 		state.Lanes = append(state.Lanes, view)
 	}
-	if !blocked {
-		state.Code, state.Text = AccountStateReady, "Ready"
-		if !state.Usable && len(state.Lanes) > 0 {
-			// Every kind of work is out, each for its own reason: say the
-			// one that ends last, since that is when the account is back.
-			last := state.Lanes[0]
-			for _, lane := range state.Lanes[1:] {
-				if lane.Until.After(last.Until) {
-					last = lane
-				}
+	if blocked {
+		return state
+	}
+	state.Code, state.Text = AccountStateReady, "Ready"
+	if !state.Usable && len(state.Lanes) > 0 {
+		// Every kind of work is out, each for its own reason: say the one
+		// that ends last, since that is when the account is back.
+		last := 0
+		for index := range state.Lanes {
+			if state.Lanes[index].Until.After(state.Lanes[last].Until) {
+				last = index
 			}
-			state.Code, state.Text, state.Until = AccountStateUsedUp, last.Reason, last.Until
-			if strings.HasPrefix(last.Reason, "Resting") || last.Reason == "Unavailable" {
-				state.Code = AccountStateResting
-			}
+		}
+		state.Code, state.Text, state.Until = codes[last], state.Lanes[last].Reason, state.Lanes[last].Until
+		if state.Code == AccountStateError {
+			state.Detail = strings.TrimSpace(auth.StatusMessage)
 		}
 	}
 	return state
 }
 
-// sharedMeterSpent returns a used-up window every model draws on, the one
-// that resets last when there are two.
-func sharedMeterSpent(provider string, account *accountRouting, now time.Time) (Meter, bool) {
-	var out Meter
-	found := false
-	for name, meter := range account.Meters {
-		if meter == nil || !isSharedMeterName(name) {
-			continue
+// laneBlock says what keeps a new session of model off the account, by the
+// checks the router makes for that model: the credential's hold, then the
+// meters the model draws on. An empty code means nothing does. The hold is
+// read per model, as the router reads it, so one model's failure does not
+// close the account for the others.
+func laneBlock(auth *Auth, provider string, account *accountRouting, model string, now time.Time) (code, reason string, until time.Time) {
+	held, why, next := isAuthBlockedForModel(auth, model, now)
+	spent, isSpent := laneMeterSpent(provider, account, model, now)
+	if isSpent {
+		until = spent.ResetAt
+		if held && next.After(until) {
+			until = next
 		}
-		if effective, spent := meterSpent(*meter, now); spent && (!found || effective.ResetAt.After(out.ResetAt)) {
-			out, found = effective, true
-		}
+		return AccountStateUsedUp, capitalize(meterTitle(provider, &spent)) + " used up", until
 	}
-	return out, found
+	switch {
+	case held && next.After(now):
+		if why == blockReasonCooldown || next.Sub(now) > longHoldMin {
+			return AccountStateUsedUp, "Used up", next
+		}
+		return AccountStateResting, "Resting", next
+	case held && auth.Status == StatusError:
+		return AccountStateError, "Error", time.Time{}
+	case held:
+		return AccountStateUnavailable, "Unavailable", time.Time{}
+	}
+	return "", "", time.Time{}
 }
 
 // laneMeterSpent returns a used-up window that a request for model draws on.
@@ -321,33 +301,23 @@ func laneBinding(provider string, account *accountRouting, model string, now tim
 	return out, found
 }
 
-// markStandby flags, per lane, the usable accounts in a lower priority tier
-// than another usable account: the router leaves those until the tier above
-// has no room. An account usable only on standby is in reserve.
-func markStandby(auths []*Auth, states map[string]AccountStateView) {
-	lanes := 0
-	for _, state := range states {
-		if len(state.Lanes) > lanes {
-			lanes = len(state.Lanes)
-		}
-	}
-	for index := 0; index < lanes; index++ {
-		top, any := 0, false
-		for _, auth := range auths {
-			state, ok := states[auth.ID]
-			if !ok || index >= len(state.Lanes) || !state.Lanes[index].Usable {
-				continue
-			}
-			if priority := authPriority(auth); !any || priority > top {
-				top, any = priority, true
-			}
+// markStandby flags, per lane, the usable accounts outside the tier the
+// router places that kind of work in: it leaves those until the tier in use
+// has no account it can try. An account usable only on standby is in reserve.
+func (s *RoutingState) markStandby(auths []*Auth, lanes []routeLane, states map[string]AccountStateView, now time.Time) {
+	for index, lane := range lanes {
+		byPriority, _, _ := collectAvailableByPriority(auths, lane.Model, now)
+		tier, _ := s.allowanceTier(availableAuthsFromPriorityBuckets(byPriority, true), lane.Model, now)
+		inTier := make(map[string]bool, len(tier))
+		for _, auth := range tier {
+			inTier[auth.ID] = true
 		}
 		for _, auth := range auths {
 			state, ok := states[auth.ID]
 			if !ok || index >= len(state.Lanes) || !state.Lanes[index].Usable {
 				continue
 			}
-			state.Lanes[index].Standby = authPriority(auth) < top
+			state.Lanes[index].Standby = !inTier[auth.ID]
 		}
 	}
 	for id, state := range states {
@@ -375,7 +345,7 @@ func (s *RoutingState) providerStates(provider string, auths []*Auth, now time.T
 	for _, auth := range auths {
 		states[auth.ID] = accountState(auth, s.account(auth.ID), lanes, now)
 	}
-	markStandby(auths, states)
+	s.markStandby(auths, lanes, states, now)
 	summaries := make([]LaneSummary, 0, len(lanes))
 	for index, lane := range lanes {
 		summary := LaneSummary{Provider: provider, Key: lane.Key, Title: lane.Title, Model: lane.Model, Total: len(auths)}

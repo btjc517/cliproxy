@@ -54,19 +54,19 @@ function limitBlock(title, item, out, tr) {
     <div class="sub">${reset ? icon("reset", 14) + esc(resetLong(reset)) : "&nbsp;"}</div>${usedUp ? "" : burnLine(tr)}</div>`;
 }
 
+// The proxy counts this limit as used up until its reset. Each limit says so
+// for itself, so a spent 5-hour window is never drawn as a spent week.
+const spentOut = (item) => (item?.spent ? { until: item.reset } : null);
+
 // The account's limits, only the ones it has: the week, its Fable allowance,
 // a 5-hour window, anything else the provider reports.
 function limitBlocks(a) {
-  const s = state(a);
   const lim = limits(a);
-  const weekOut = s.code === "used_up" ? { until: s.until } : null;
-  const fableLane = s.lanes.find((l) => l.key === "fable");
-  const fableOut = fableLane && !fableLane.usable && (s.code === "ready" || s.code === "reserve") ? { until: fableLane.until } : null;
   return [
-    limitBlock("Week", lim.week, weekOut, trajectory(allowanceSeries(a.id, true))),
-    lim.fable ? limitBlock("Fable", lim.fable, fableOut, trajectory(allowanceSeries(a.id, "fable"))) : "",
-    lim.short ? limitBlock("5 hours", lim.short, null, accountTrajectory(a.id, false)) : "",
-    ...lim.extra.map((m) => limitBlock(esc(m.title), m, null, null)),
+    limitBlock("Week", lim.week, spentOut(lim.week), trajectory(allowanceSeries(a.id, true))),
+    lim.fable ? limitBlock("Fable", lim.fable, spentOut(lim.fable), trajectory(allowanceSeries(a.id, "fable"))) : "",
+    lim.short ? limitBlock("5 hours", lim.short, spentOut(lim.short), accountTrajectory(a.id, false)) : "",
+    ...lim.extra.map((m) => limitBlock(esc(m.title), m, spentOut(m), null)),
   ].join("");
 }
 
@@ -76,6 +76,13 @@ function stateBanner(a) {
   if (s.code === "sign_in" || s.code === "refused" || s.code === "error" || s.code === "unavailable") {
     const tail = s.code === "refused" ? " Skipped for new sessions until it answers again." : "";
     return `<div class="banner">${esc(s.text)}${s.detail && s.detail !== s.text ? ": " + esc(s.detail) : ""}.${tail}</div>`;
+  }
+  if (s.code === "used_up" || s.code === "resting") {
+    // A limit block already says which limit is out. Say it here only when
+    // the hold comes from the provider with no limit reading to show for it.
+    const lim = limits(a);
+    if ([lim.week, lim.fable, lim.short, ...lim.extra].some((m) => m?.spent)) return "";
+    return `<div class="banner hint"><span>${esc(s.text)}${s.until ? ", back " + esc(resetLong(s.until)) : ""}. No new sessions go here until then.</span></div>`;
   }
   if (s.code !== "ready" && s.code !== "reserve") return "";
   const out = s.lanes.filter((l) => !l.usable);

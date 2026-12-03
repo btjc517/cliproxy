@@ -1,9 +1,13 @@
 package auth
 
 import (
+	"context"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
+
+	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 )
 
 func claudeHeaders(pairs ...string) http.Header {
@@ -14,31 +18,35 @@ func claudeHeaders(pairs ...string) http.Header {
 	return headers
 }
 
-// A provider that lifts the 5-hour limit stops reporting it. The last reading
-// must not stay on the account as a window that looks unused.
-func TestSharedWindowAResponseStopsReportingIsDropped(t *testing.T) {
+// One response that leaves a window out proves nothing: a refusal may carry
+// a single window. A spent week must survive it, or an early refill has no
+// old reading to be told from.
+func TestOneResponseWithoutAWindowDoesNotDropIt(t *testing.T) {
 	state := newTestRoutingState(routerTestNow)
 	reset := unixText(routerTestNow.Add(48 * time.Hour))
-	both := claudeHeaders("5h-Utilization", "0.4", "5h-Reset", unixText(routerTestNow.Add(time.Hour)), "7d-Utilization", "0.2", "7d-Reset", reset, "7d_oi-Utilization", "0.3", "7d_oi-Reset", reset)
+	both := claudeHeaders("5h-Utilization", "0.4", "5h-Reset", unixText(routerTestNow.Add(time.Hour)), "7d-Utilization", "1", "7d-Reset", reset, "7d_oi-Utilization", "0.3", "7d_oi-Reset", reset)
 	state.observeResult(Result{AuthID: "a", Provider: "claude", Model: "claude-fable-5-2", Success: true}, both, routerTestNow)
-	if account := state.account("a"); account.Meters["5h"] == nil || account.Meters["7d_oi"] == nil {
-		t.Fatalf("meters = %+v, want 5h and the Fable week read", account.Meters)
-	}
 
-	// A response with no rate-limit headers says nothing about any window.
-	state.observeResult(Result{AuthID: "a", Provider: "claude", Model: "claude-opus-5-5", Success: true}, http.Header{}, routerTestNow.Add(time.Minute))
-	if state.account("a").Meters["5h"] == nil {
-		t.Fatalf("a response without readings must not drop the 5-hour window")
-	}
-
-	weekOnly := claudeHeaders("7d-Utilization", "0.25", "7d-Reset", reset)
-	state.observeResult(Result{AuthID: "a", Provider: "claude", Model: "claude-opus-5-5", Success: true}, weekOnly, routerTestNow.Add(2*time.Minute))
+	shortOnly := claudeHeaders("5h-Utilization", "0.5", "5h-Reset", unixText(routerTestNow.Add(time.Hour)))
+	state.observeResult(Result{AuthID: "a", Provider: "claude", Model: "claude-opus-5-5", Success: true}, shortOnly, routerTestNow.Add(2*time.Minute))
 	account := state.account("a")
-	if account.Meters["5h"] != nil || len(account.History["5h"]) != 0 {
-		t.Fatalf("the 5-hour window should be gone once a response stops reporting it: %+v", account.Meters["5h"])
+	if account.Meters["7d"] == nil || account.Meters["7d"].Utilization != 1 || len(account.History["7d"]) == 0 {
+		t.Fatalf("the spent week must stay with its history: %+v", account.Meters["7d"])
 	}
-	if account.Meters["7d"] == nil || account.Meters["7d_oi"] == nil {
-		t.Fatalf("the week and the Fable week must stay: %+v", account.Meters)
+	if account.Meters["5h"] == nil || account.Meters["7d_oi"] == nil {
+		t.Fatalf("meters = %+v, want all three", account.Meters)
+	}
+
+	// Even a day of responses without it leaves a window whose reset is ahead.
+	state.observeResult(Result{AuthID: "a", Provider: "claude", Model: "claude-opus-5-5", Success: true}, shortOnly, routerTestNow.Add(30*time.Hour))
+	if state.account("a").Meters["7d"] == nil {
+		t.Fatalf("a window whose reset is still ahead must never be dropped")
+	}
+
+	// Once it has ended and a day of readings has gone by without it, it is gone.
+	state.observeResult(Result{AuthID: "a", Provider: "claude", Model: "claude-opus-5-5", Success: true}, shortOnly, routerTestNow.Add(49*time.Hour))
+	if state.account("a").Meters["7d"] != nil {
+		t.Fatalf("a window that ended and went unreported for a day should be gone")
 	}
 }
 
@@ -185,22 +193,146 @@ func TestAccountStateAgreesWithTheRouter(t *testing.T) {
 	}
 }
 
-// With every higher tier out, the reserve account is the one in use.
+// With every higher tier held, the reserve account is the one in use.
 func TestReserveAccountIsNotStandbyWhenItIsAllThatIsLeft(t *testing.T) {
 	state := newTestRoutingState(routerTestNow)
+	state.SetScorer("live", ScorerConfig{})
 	week := routerTestNow.Add(72 * time.Hour)
 	out := routerTestAuth("a-out", "codex", "out@example.com")
 	setMeter(state, out.ID, "codex", Meter{Name: "primary", Utilization: 1, Window: 7 * 24 * time.Hour, ResetAt: week})
+	out.Unavailable, out.NextRetryAfter = true, week
+	out.Quota = QuotaState{Exceeded: true, NextRecoverAt: week}
 	reserve := routerTestAuth("b-reserve", "codex", "reserve@example.com")
 	reserve.Attributes = map[string]string{"priority": "-1"}
 	setMeter(state, reserve.ID, "codex", Meter{Name: "primary", Utilization: 0.2, Window: 7 * 24 * time.Hour, ResetAt: week})
+	auths := []*Auth{out, reserve}
 
-	view := state.Dashboard([]*Auth{out, reserve}, routerTestNow)
+	view := state.Dashboard(auths, routerTestNow)
 	if got := view.Accounts[reserve.ID].State; got.Code != AccountStateReady || got.Lanes[0].Standby {
 		t.Fatalf("reserve = %+v, want it in use", got)
 	}
-	if view.Lanes[0].Key != LaneAll || view.Lanes[0].Usable != 1 {
+	if view.Lanes[0].Key != LaneAll || view.Lanes[0].Usable != 1 || view.Lanes[0].Next != reserve.ID {
 		t.Fatalf("lanes = %+v", view.Lanes)
+	}
+	selector := NewScoredSelector(ScorerConfig{}, state)
+	selector.nowFunc = func() time.Time { return routerTestNow }
+	picked, errPick := selector.Pick(context.Background(), "codex", "", cliproxyexecutor.Options{}, auths)
+	if errPick != nil || picked.ID != reserve.ID {
+		t.Fatalf("the router picks %s (%v), want the reserve", picked.ID, errPick)
+	}
+}
+
+// A higher-tier account that reads as used up but that the provider has not
+// refused yet is still where the router sends the next session, so the
+// reserve below it must not read as in use.
+func TestReserveWaitsWhileTheTierAboveIsStillTried(t *testing.T) {
+	state := newTestRoutingState(routerTestNow)
+	state.SetScorer("live", ScorerConfig{})
+	week := routerTestNow.Add(72 * time.Hour)
+	full := routerTestAuth("a-full", "codex", "full@example.com")
+	setMeter(state, full.ID, "codex", Meter{Name: "primary", Utilization: 0.98, Window: 7 * 24 * time.Hour, ResetAt: week})
+	reserve := routerTestAuth("b-reserve", "codex", "reserve@example.com")
+	reserve.Attributes = map[string]string{"priority": "-1"}
+	setMeter(state, reserve.ID, "codex", Meter{Name: "primary", Utilization: 0.2, Window: 7 * 24 * time.Hour, ResetAt: week})
+	auths := []*Auth{full, reserve}
+
+	view := state.Dashboard(auths, routerTestNow)
+	if got := view.Accounts[reserve.ID].State; got.Code != AccountStateReserve || !got.Lanes[0].Standby {
+		t.Fatalf("reserve = %+v, want it waiting in reserve", got)
+	}
+	if got := view.Accounts[full.ID].State; got.Code != AccountStateUsedUp || got.Usable {
+		t.Fatalf("full = %+v, want week used up", got)
+	}
+	for _, candidate := range view.Rankings[0].Candidates {
+		if !candidate.Excluded {
+			t.Fatalf("the ranking places sessions on %s, the state on none", candidate.AuthID)
+		}
+	}
+	selector := NewScoredSelector(ScorerConfig{}, state)
+	selector.nowFunc = func() time.Time { return routerTestNow }
+	picked, errPick := selector.Pick(context.Background(), "codex", "", cliproxyexecutor.Options{}, auths)
+	if errPick != nil || picked.ID != full.ID {
+		t.Fatalf("the router picks %s (%v), want the higher tier", picked.ID, errPick)
+	}
+}
+
+// Fable work moves to a lower tier as soon as the tier above is out of
+// Fable, without waiting for a refusal. The state and the ranking say so.
+func TestFableWorkMovesToTheReserveWhenTheTierAboveIsOutOfFable(t *testing.T) {
+	state := newTestRoutingState(routerTestNow)
+	state.SetScorer("live", ScorerConfig{})
+	week := routerTestNow.Add(72 * time.Hour)
+	meters := func(id string, shared, fable float64) {
+		setMeter(state, id, "claude", Meter{Name: "7d", Utilization: shared, ResetAt: week, Models: []string{"claude-opus-5-5", "claude-fable-5-2"}})
+		setMeter(state, id, "claude", Meter{Name: "7d_oi", Utilization: fable, ResetAt: week, Models: []string{"claude-fable-5-2"}})
+	}
+	top := routerTestAuth("a-top", "claude", "top@example.com")
+	meters(top.ID, 0.2, 1)
+	reserve := routerTestAuth("b-reserve", "claude", "reserve@example.com")
+	reserve.Attributes = map[string]string{"priority": "-1"}
+	meters(reserve.ID, 0.2, 0.2)
+
+	view := state.Dashboard([]*Auth{top, reserve}, routerTestNow)
+	got := view.Accounts[reserve.ID].State
+	if !got.Lanes[0].Usable || got.Lanes[0].Standby {
+		t.Fatalf("the reserve takes Fable work now: %+v", got.Lanes[0])
+	}
+	if !got.Lanes[1].Usable || !got.Lanes[1].Standby {
+		t.Fatalf("the reserve still waits for other models: %+v", got.Lanes[1])
+	}
+	if view.Lanes[0].Next != reserve.ID {
+		t.Fatalf("the next Fable session goes to %q, want the reserve", view.Lanes[0].Next)
+	}
+	for _, candidate := range view.Rankings[0].Candidates {
+		if candidate.AuthID == top.ID && (!candidate.Excluded || !strings.Contains(candidate.Summary, "used up")) {
+			t.Fatalf("the account out of Fable should say so: %+v", candidate)
+		}
+	}
+}
+
+// The router holds a credential per model. One model failing must not close
+// the account for the models it still serves.
+func TestOneModelFailingLeavesTheOthersUsable(t *testing.T) {
+	state := newTestRoutingState(routerTestNow)
+	week := routerTestNow.Add(72 * time.Hour)
+	setMeter(state, "a", "claude", Meter{Name: "7d", Utilization: 0.2, ResetAt: week, Models: []string{"claude-sonnet-5-5", "claude-fable-5-2"}})
+	setMeter(state, "a", "claude", Meter{Name: "7d_oi", Utilization: 0.2, ResetAt: week, Models: []string{"claude-fable-5-2"}})
+	state.accounts["a"].Facts = AccountFacts{LastModel: "claude-sonnet-5-5", ObservedAt: routerTestNow.Add(-time.Minute)}
+	auth := routerTestAuth("a", "claude", "one@example.com")
+	auth.Status, auth.StatusMessage = StatusError, "overloaded"
+	auth.ModelStates = map[string]*ModelState{"claude-fable-5-2": {Status: StatusError, Unavailable: true, NextRetryAfter: routerTestNow.Add(10 * time.Minute)}}
+
+	got := state.Dashboard([]*Auth{auth}, routerTestNow).Accounts[auth.ID].State
+	if got.Code != AccountStateReady || !got.Usable {
+		t.Fatalf("state = %+v, want ready for the model that works", got)
+	}
+	if got.Lanes[0].Usable || got.Lanes[0].Reason != "Resting" || !got.Lanes[1].Usable {
+		t.Fatalf("lanes = %+v, want Fable resting and other models usable", got.Lanes)
+	}
+
+	// An error that holds nothing leaves the account in use, as the router does.
+	auth.ModelStates = nil
+	if got = state.Dashboard([]*Auth{auth}, routerTestNow).Accounts[auth.ID].State; got.Code != AccountStateReady || !got.Lanes[0].Usable {
+		t.Fatalf("state = %+v, want ready once nothing is held", got)
+	}
+}
+
+// Each limit says for itself whether the router counts it as used up, so a
+// spent 5-hour window is never shown as a spent week.
+func TestEachMeterSaysWhetherItIsSpent(t *testing.T) {
+	state := newTestRoutingState(routerTestNow)
+	setMeter(state, "a", "claude", Meter{Name: "5h", Utilization: 1, ResetAt: routerTestNow.Add(time.Hour)})
+	setMeter(state, "a", "claude", Meter{Name: "7d", Utilization: 0.2, ResetAt: routerTestNow.Add(96 * time.Hour)})
+	auth := routerTestAuth("a", "claude", "one@example.com")
+
+	view := state.Dashboard([]*Auth{auth}, routerTestNow).Accounts[auth.ID]
+	for _, meter := range view.Meters {
+		if want := meter.Name == "5h"; meter.Spent != want {
+			t.Fatalf("%s spent = %v, want %v", meter.Name, meter.Spent, want)
+		}
+	}
+	if text := view.State.Text; view.State.Code != AccountStateUsedUp || !strings.Contains(text, "used up") || strings.Contains(strings.ToLower(text), "week") {
+		t.Fatalf("state = %+v, want the 5-hour window named as used up", view.State)
 	}
 }
 

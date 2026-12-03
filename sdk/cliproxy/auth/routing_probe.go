@@ -82,7 +82,7 @@ func (s *RoutingState) ObserveMeters(authID, provider string, meters map[string]
 		account.Provider = provider
 	}
 	mergeMeters(account, meters, "", now)
-	dropStaleSharedMeters(account)
+	dropStaleSharedMeters(account, now)
 	// A usage report carries the Fable allowance whenever the account has one.
 	account.fableProbeAt = now
 	s.dirty = true

@@ -170,7 +170,7 @@ func sortCandidates(ranking []RouteCandidate) {
 // including the ones that are off, cooling down or held in reserve.
 func (s *ScoredSelector) Rank(model string, auths []*Auth, now time.Time) []RouteCandidate {
 	byPriority, _, _ := collectAvailableByPriority(auths, model, now)
-	available := availableAuthsFromPriorityBuckets(byPriority, false)
+	available, _ := s.state.allowanceTier(availableAuthsFromPriorityBuckets(byPriority, true), model, now)
 	ranking := s.rankAvailable(model, available, now)
 	eligible := make(map[string]bool, len(available))
 	for _, auth := range available {
@@ -191,7 +191,12 @@ func (s *ScoredSelector) Rank(model string, auths []*Auth, now time.Time) []Rout
 		case blocked:
 			candidate.Summary = "Unavailable"
 		default:
+			// Usable but outside the tier in use: say what the scorer holds
+			// against it, or that it waits in reserve.
 			candidate.Summary = "Reserve: used when every rotation account is out"
+			if assessed := s.assess(auth, model, 0, now); assessed.Excluded {
+				candidate.Summary = assessed.Summary
+			}
 		}
 		excluded = append(excluded, candidate)
 	}
