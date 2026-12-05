@@ -34,7 +34,8 @@ export function view() {
   const searching = S.ui.seSearch || q;
 
   const html = `
-    <div class="bar wrap">
+    <div class="bar wrap titled">
+      <span class="title">Sessions</span>
       <div class="tabs">${tabs.map((t) => `<button class="tab ${t.id === tab ? "on" : ""}" data-setab="${t.id}">${t.label} <span class="n ${t.warn ? "warn" : ""}">${t.n}</span></button>`).join("")}</div>
       <div class="end">
         ${searching ? `<input class="input" data-q placeholder="Search sessions" value="${esc(S.ui.seQuery || "")}" style="height:28px;width:200px">` : ""}
