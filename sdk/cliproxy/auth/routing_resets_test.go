@@ -198,7 +198,7 @@ func TestResetAdviceJudgesFullResetOnTheSharedWeek(t *testing.T) {
 	state := newTestRoutingState(routerTestNow)
 	a, b := routerTestAuth("a.json", "claude", "a@example.com"), routerTestAuth("b.json", "claude", "b@example.com")
 	weekSpent(state, a.ID, 2*24*time.Hour)
-	setMeter(state, a.ID, "claude", Meter{Name: claudeFableClaim, Utilization: 0.98, ResetAt: routerTestNow.Add(5 * 24 * time.Hour), Status: "allowed"})
+	setMeter(state, a.ID, "claude", Meter{Name: claudeFableClaim, Utilization: 1, ResetAt: routerTestNow.Add(5 * 24 * time.Hour), Status: "allowed"})
 	weekSpent(state, b.ID, 3*24*time.Hour)
 	setMeter(state, b.ID, "claude", Meter{Name: claudeFableClaim, Utilization: 0.4, ResetAt: routerTestNow.Add(5 * 24 * time.Hour), Status: "allowed"})
 	grant := resetTestGrant("full")

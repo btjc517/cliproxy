@@ -390,14 +390,15 @@ func meterAppliesToModel(provider string, meter *Meter, model string) bool {
 }
 
 // meterSpent reports whether the meter, as it stands at now, has no allowance
-// left: the provider rejected the window or it is at fullMeterUtilization, and
-// its reset is still ahead.
+// left: the provider rejected the window or reads it as fully used, and its
+// reset is still ahead. Any allowance the provider still reports is used: the
+// router holds nothing back.
 func meterSpent(meter Meter, now time.Time) (Meter, bool) {
 	effective, wasReset := effectiveMeter(meter, now)
 	if wasReset || !effective.ResetAt.After(now) {
 		return effective, false
 	}
-	return effective, strings.EqualFold(effective.Status, "rejected") || effective.Utilization >= fullMeterUtilization
+	return effective, strings.EqualFold(effective.Status, "rejected") || effective.Utilization >= 1
 }
 
 // modelAllowanceSpent reports whether the credential has used up an allowance

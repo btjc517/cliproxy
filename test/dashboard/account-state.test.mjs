@@ -32,8 +32,8 @@ function pool() {
   const accounts = {
     ready: { state: { code: 'ready', text: 'Ready', usable: true, lanes: [laneOf('fable', true, 0.44), laneOf('other', true, 0.54)] },
       meters: [meter('7d', 'week', 0.46), meter('7d_oi', 'fable', 0.56)], active_sessions: 7 },
-    fableout: { state: { code: 'ready', text: 'Ready', usable: true, lanes: [laneOf('fable', false, 0.02, { reason: 'Fable week used up', until: fableBack }), laneOf('other', true, 0.31)] },
-      meters: [meter('7d', 'week', 0.69), meter('7d_oi', 'fable', 0.98)], active_sessions: 6,
+    fableout: { state: { code: 'ready', text: 'Ready', usable: true, lanes: [laneOf('fable', false, 0, { reason: 'Fable week used up', until: fableBack }), laneOf('other', true, 0.31)] },
+      meters: [meter('7d', 'week', 0.69), meter('7d_oi', 'fable', 1)], active_sessions: 6,
       resets: [{ id: 'f', title: 'Fable reset', left: 1, total: 1, usable_now: true, clears_titles: ['Fable week'], advice: { action: 'hold', reason: 'Another account has Fable left' } },
         { id: 'w', title: 'Full reset', left: 1, total: 1, usable_now: true, clears_titles: ['week', 'Fable week'], advice: { action: 'hold', reason: 'Another account has Fable left' } }] },
     weekout: { state: { code: 'used_up', text: 'Week used up', usable: false, until: fableBack, lanes: [laneOf('fable', false, 0, { reason: 'Week used up', until: fableBack }), laneOf('other', false, 0, { reason: 'Week used up', until: fableBack })] },
@@ -63,7 +63,7 @@ function pool() {
       ],
     },
     allowance: {
-      ready: [series('week', 0.46), series('fable', 0.56)], fableout: [series('week', 0.69), series('fable', 0.98)],
+      ready: [series('week', 0.46), series('fable', 0.56)], fableout: [series('week', 0.69), series('fable', 1)],
       weekout: [series('week', 1), series('fable', 1)], refused: [series('week', 0, now - 6 * DAY), series('fable', 0, now - 6 * DAY)],
       reserve: [series('week', 0.96), series('fable', 1)], codex: [{ ...series('week', 0.1), name: 'primary' }],
     },
@@ -79,7 +79,7 @@ test('limits are sorted by what they are, not by the provider\'s name for them',
   assert.equal(Math.round(left(codex.week)), 90, 'a week-long Codex "primary" window is the week');
   assert.equal(codex.short, null, 'and there is no 5-hour limit to show');
   const claude = limits(acct('fableout'));
-  assert.equal(Math.round(left(claude.fable)), 2);
+  assert.equal(Math.round(left(claude.fable)), 0);
   assert.equal(Math.round(left(claude.week)), 31);
   // A reading with no role, such as an older proxy's, is sorted by its length.
   S.data.router.accounts.codex.meters = [{ name: 'primary', title: 'week', utilization: 0.1, long: true, window_seconds: 604800, reset_at: iso(now + DAY) }];
@@ -120,7 +120,7 @@ test('an account out of Fable is not shown as ready for it', () => {
   assert.match(text(stateCell(a)), /^Fable week used up · back /);
   const tbl = text(accountsTable(new Set(['fableout'])).html);
   assert.match(tbl, /Fable left Week left/, 'both limits have a column');
-  assert.match(tbl, /2% 31%/, 'Fable left, then week left');
+  assert.match(tbl, /0% 31%/, 'Fable left, then week left');
 });
 
 test('an account the provider refuses is never drawn as allowance to use', () => {
@@ -176,7 +176,7 @@ test('the timeline names a held account in the words its row uses', () => {
   const fr = { start: now - DAY, end: now + 30 * DAY };
   const a = S.data.accounts.find((x) => x.id === 'fableout');
   const m = model({ ...a, provider: 'claude', priority: 0, mode: 'rotation' }, now, fr);
-  // 2% of Fable is left, but the proxy counts the Fable week as used up.
+  // The Fable week is used up while the week still has allowance left.
   assert.ok(m.hold);
   assert.equal(holdText(m, now), status({ ...a, provider: 'claude' }, 'fable').text);
   assert.equal(holdText(m, now), 'Fable week used up');
@@ -286,15 +286,34 @@ test('the Accounts table fits a 1440px window with every column shown', async ()
   assert.ok(needed <= 1198, `the table needs ${needed}px`);
 });
 
+test('an account with a sliver of Fable left is still working', () => {
+  // The proxy holds nothing back: 2% left is 2% it still uses. No screen may
+  // call that used up on its own.
+  pool();
+  const st = S.data.router.accounts.fableout;
+  st.state.lanes[0] = laneOf('fable', true, 0.02);
+  st.meters = [meter('7d', 'week', 0.69), meter('7d_oi', 'fable', 0.98)];
+  S.data.allowance.fableout = [series('week', 0.69), series('fable', 0.98)];
+  const a = acct('fableout');
+  assert.equal(status(a, 'fable').kind, 'ready');
+  assert.equal(Math.round(left(limits(a).fable)), 2);
+  assert.doesNotMatch(text(stateCell(a)), /used up/i);
+  const ctx = panelContext({ key: 'sliver-test', window: { start: now - HOUR, end: now + 3 * HOUR }, range: null }, accountScope());
+  const html = tableHtml({ columns: ['weekLeft', 'perDay', 'heading', 'nextReset'] }, ctx);
+  const row = text(html.split('data-row-acct="fableout">')[1].split('<div class="tr ')[0]);
+  assert.match(row, /31% 2% /);
+  assert.doesNotMatch(row, /used up/i);
+});
+
 test('an Allowance row says why its account is not counted as working', () => {
-  // The group says "1 of 5 working for Fable". A row with week left and a
-  // sliver of Fable left must say it is out for Fable, not forecast its week
-  // as if it were working.
+  // The group says "1 of 5 working for Fable". A row with week left and no
+  // Fable left must say it is out for Fable, not forecast its week as if it
+  // were working.
   pool();
   const ctx = panelContext({ key: 'why-test', window: { start: now - HOUR, end: now + 3 * HOUR }, range: null }, accountScope());
   const html = tableHtml({ columns: ['weekLeft', 'perDay', 'heading', 'nextReset'] }, ctx);
   const row = (id) => text(html.split(`data-row-acct="${id}">`)[1].split('<div class="tr ')[0]);
-  assert.match(row('fableout'), /31% 2% .*Fable week used up Back /);
+  assert.match(row('fableout'), /31% 0% .*Fable week used up Back /);
   assert.doesNotMatch(row('fableout'), /Lasts to reset|Runs out/);
   assert.match(row('weekout'), /Week used up/);
   assert.match(row('reserve'), /Fable week used up/);

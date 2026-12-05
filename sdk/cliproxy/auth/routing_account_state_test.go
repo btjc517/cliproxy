@@ -117,7 +117,7 @@ func TestAccountStateAgreesWithTheRouter(t *testing.T) {
 	ready := routerTestAuth("a-ready", "claude", "ready@example.com")
 	meters(ready.ID, 0.4, 0.5)
 	fableOut := routerTestAuth("b-fable-out", "claude", "fableout@example.com")
-	meters(fableOut.ID, 0.3, 0.99)
+	meters(fableOut.ID, 0.3, 1)
 	weekOut := routerTestAuth("c-week-out", "claude", "weekout@example.com")
 	meters(weekOut.ID, 1, 0.2)
 	refused := routerTestAuth("d-refused", "claude", "refused@example.com")
@@ -230,7 +230,7 @@ func TestReserveWaitsWhileTheTierAboveIsStillTried(t *testing.T) {
 	state.SetScorer("live", ScorerConfig{})
 	week := routerTestNow.Add(72 * time.Hour)
 	full := routerTestAuth("a-full", "codex", "full@example.com")
-	setMeter(state, full.ID, "codex", Meter{Name: "primary", Utilization: 0.98, Window: 7 * 24 * time.Hour, ResetAt: week})
+	setMeter(state, full.ID, "codex", Meter{Name: "primary", Utilization: 1, Window: 7 * 24 * time.Hour, ResetAt: week})
 	reserve := routerTestAuth("b-reserve", "codex", "reserve@example.com")
 	reserve.Attributes = map[string]string{"priority": "-1"}
 	setMeter(state, reserve.ID, "codex", Meter{Name: "primary", Utilization: 0.2, Window: 7 * 24 * time.Hour, ResetAt: week})
@@ -321,25 +321,29 @@ func TestManagerHandsTheScoredSelectorEveryTier(t *testing.T) {
 	}
 }
 
-// Only the scorer keeps work off a shared window that is nearly full. With
-// another router placing sessions, an account at 98% that the provider has
-// not refused still takes work, and the state must say so.
-func TestNearlyFullWeekIsUsableUnlessTheScorerPlacesSessions(t *testing.T) {
+// No router holds back the last of a week. An account at 98.5% that the
+// provider has not refused still takes work under every router, and the state
+// must say so. A week the provider refuses, or reads as full, is used up.
+func TestNearlyFullWeekIsUsableUnderEveryRouter(t *testing.T) {
 	week := routerTestNow.Add(72 * time.Hour)
-	for mode, wantUsable := range map[string]bool{"live": false, "shadow": true, "off": true} {
+	for _, mode := range []string{"live", "shadow", "off"} {
 		state := newTestRoutingState(routerTestNow)
 		state.SetScorer(mode, ScorerConfig{})
 		nearly := routerTestAuth("a-nearly", "codex", "nearly@example.com")
 		setMeter(state, nearly.ID, "codex", Meter{Name: "primary", Utilization: 0.985, Window: 7 * 24 * time.Hour, ResetAt: week})
 		refused := routerTestAuth("b-refused", "codex", "refused@example.com")
 		setMeter(state, refused.ID, "codex", Meter{Name: "primary", Utilization: 0.985, Status: "rejected", Window: 7 * 24 * time.Hour, ResetAt: week})
+		full := routerTestAuth("c-full", "codex", "full@example.com")
+		setMeter(state, full.ID, "codex", Meter{Name: "primary", Utilization: 1, Window: 7 * 24 * time.Hour, ResetAt: week})
 
-		view := state.Dashboard([]*Auth{nearly, refused}, routerTestNow)
-		if got := view.Accounts[nearly.ID].State; got.Usable != wantUsable {
-			t.Errorf("%s: a week at 98.5%% usable = %v, want %v (%+v)", mode, got.Usable, wantUsable, got)
+		view := state.Dashboard([]*Auth{nearly, refused, full}, routerTestNow)
+		if got := view.Accounts[nearly.ID].State; !got.Usable || got.Code != AccountStateReady {
+			t.Errorf("%s: a week at 98.5%% the provider still serves must read as ready: %+v", mode, got)
 		}
-		if got := view.Accounts[refused.ID].State; got.Usable || got.Code != AccountStateUsedUp {
-			t.Errorf("%s: a week the provider refuses is used up under every router: %+v", mode, got)
+		for _, out := range []*Auth{refused, full} {
+			if got := view.Accounts[out.ID].State; got.Usable || got.Code != AccountStateUsedUp {
+				t.Errorf("%s: %s is used up under every router: %+v", mode, out.ID, got)
+			}
 		}
 	}
 }
