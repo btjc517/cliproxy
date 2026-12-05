@@ -578,8 +578,10 @@ a.tr:hover, .tr.click:hover { background: var(--hover); cursor: pointer; }
 .tlhead b { font-size: 13px; font-weight: 500; white-space: nowrap; }
 .tlhead .muted { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tlwrap { overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; }
-.tl { position: relative; padding: 0 12px; min-width: 860px; }
-.tl .lab { width: 240px; flex-shrink: 0; display: flex; align-items: center; gap: 8px; min-width: 0; }
+/* --tl-lab is the label column. The overlay that draws "Now" starts where
+   the plots do, so both read the one width. */
+.tl { --tl-lab: 240px; --tl-pad: 12px; position: relative; padding: 0 var(--tl-pad); min-width: 860px; }
+.tl .lab { width: var(--tl-lab); flex-shrink: 0; display: flex; align-items: center; gap: 8px; min-width: 0; }
 .tl .area { flex: 1 1 0; min-width: 0; position: relative; }
 .tl-cal { display: flex; height: 40px; }
 .tl-cal .m { position: absolute; top: 0; margin-left: 4px; font-weight: 500; white-space: nowrap; }
@@ -625,7 +627,7 @@ a.tr:hover, .tr.click:hover { background: var(--hover); cursor: pointer; }
 .tl-mark.flip { padding: 0 5px 0 0; border-left: 0; border-right: 1px dashed var(--muted-fg); transform: translateX(-100%); }
 .tl-mark span { height: 16px; display: flex; align-items: center; gap: 4px; font-weight: 500; white-space: nowrap; }
 .tl-mark span.hide, .tl-lab.hide { visibility: hidden; }
-.tl-layer { position: absolute; top: 0; bottom: 0; left: 232px; right: 12px; pointer-events: none; }
+.tl-layer { position: absolute; top: 0; bottom: 0; left: calc(var(--tl-lab) + var(--tl-pad)); right: var(--tl-pad); pointer-events: none; }
 .tl-week { position: absolute; top: 40px; bottom: 0; width: 1px; background: var(--chart-grid); }
 .tl-now { position: absolute; top: 36px; bottom: 0; width: 1px; background: var(--fg); z-index: 3; }
 .tl-pill { position: absolute; top: 20px; width: 36px; height: 16px; margin-left: -17.5px; border-radius: 999px; background: var(--fg); color: var(--panel); font-size: 11px; line-height: 14px; font-weight: 500; display: flex; align-items: center; justify-content: center; z-index: 3; }

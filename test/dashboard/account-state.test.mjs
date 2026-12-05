@@ -289,6 +289,11 @@ test('the timeline writes an account on one line, as the tables do', async () =>
   assert.doesNotMatch(rule, /flex-direction: column/, 'the domain is not a second line');
   const src = fs.readFileSync(new URL('../../internal/api/dashboard/screens/timeline.js', import.meta.url), 'utf8');
   assert.match(src, /<span class="nm" title="\$\{esc\(e\)\}">/, 'a name cut short is whole in its tooltip');
+  // The "Now" line is drawn in an overlay. It must start where the plots
+  // start, or "Now" sits hours off the readings: one width for both.
+  assert.match(css, /\.tl \.lab \{ width: var\(--tl-lab\);/);
+  assert.match(css, /\.tl-layer \{[^}]*left: calc\(var\(--tl-lab\) \+ var\(--tl-pad\)\);/);
+  assert.doesNotMatch(css.match(/\.tl-layer \{[^}]*\}/)[0], /left: \d+px/);
 });
 
 test('a time in the coming months is written without its year', async () => {
