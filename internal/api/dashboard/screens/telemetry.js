@@ -133,7 +133,10 @@ const meter = (pct, color, cls = "") => `<span class="pctcell"><span class="mete
 const reuseCell = (x) => { const r = cacheReuse(x); return r == null ? `<span class="muted">–</span>` : `<span class="pctcell"><span class="meter reuse"><i style="width:${Math.round(r)}%"></i></span><span class="muted">${Math.round(r)}%</span></span>`; };
 const perSec = (x) => (x ? (x < 10 ? x.toFixed(1) : String(Math.round(x))) + " tokens/s" : "–");
 
-const fullTime = (t) => `${dayText(t)}, ${clock(t)}`;
+// A time within the coming months needs no year: the month says which, and
+// the year pushed the time out of its column.
+const NEAR = 300 * 864e5;
+export const fullTime = (t, now = Date.now()) => `${Math.abs(t - now) < NEAR ? dayText(t).replace(/ \d{4}$/, "") : dayText(t)}, ${clock(t)}`;
 
 // Where a next bill time comes from, for its tooltip.
 const BILL_SOURCE = {
@@ -159,7 +162,10 @@ function nextBillHtml(a) {
 // it says what stops it and when it is back, in the words of every screen.
 function headingFor(l, now, st) {
   const tr = l.tr;
-  const two = (main, sub) => `<span class="two"><span>${main}</span>${sub ? `<span class="muted">${esc(sub)}</span>` : ""}</span>`;
+  // One line: what happens, then the detail inline and muted. The whole of it
+  // is in the tooltip for a column too narrow to show the detail.
+  const plain = (h) => h.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+  const two = (main, sub) => `<span class="two" title="${esc(plain(main) + (sub ? ", " + sub.charAt(0).toLowerCase() + sub.slice(1) : ""))}">${main}${sub ? `<span class="muted clamp">· ${esc(sub)}</span>` : ""}</span>`;
   const out = st && st.kind !== "ready" && st.text ? st : null;
   if (out && !tr.usedUp && !tr.blockedByWeek) return two(warnState(out.text), out.until && !/ until /.test(out.text) ? "Back " + fullTime(out.until) : "");
   if (tr.blockedByWeek) return warnState("Weekly limit used up");
@@ -170,8 +176,8 @@ function headingFor(l, now, st) {
   else main = "Lasts to reset";
   if (tr.usedUp && tr.reset > now && tr.rate > 0 && l.period) {
     const end = tr.reset + (100 / tr.rate) * 3600e3;
-    sub = end < tr.reset + l.period ? "Runs out " + fullTime(end) : `${Math.max(0, Math.round(100 - tr.rate * (l.period / 3600e3)))}% left at next reset`;
-  } else if (!tr.usedUp && !tr.runsOut && tr.leftAtReset != null) sub = `About ${Math.round(tr.leftAtReset)}% left at reset`;
+    sub = end < tr.reset + l.period ? "Runs out " + fullTime(end) : `${Math.max(0, Math.round(100 - tr.rate * (l.period / 3600e3)))}% left next week`;
+  } else if (!tr.usedUp && !tr.runsOut && tr.leftAtReset != null) sub = `${Math.round(tr.leftAtReset)}% left`;
   return two(main, sub);
 }
 
@@ -344,7 +350,7 @@ export function tableHtml(view, ctx) {
   if (!sc.shown.length) rows.push(`<div class="empty">No accounts picked.</div>`);
   // Shares of the width, sized to what each column holds: the Resets column
   // carries up to two named resets side by side.
-  const weights = { weekLeft: .85, fableLeft: .85, shortLeft: .85, shortReset: 1.2, perDay: .7, heading: 1.7, nextReset: 1.3, nextBill: 1.15, resets: 1.5, leftAt: 1, usedIn: 1, resetsIn: 3 };
+  const weights = { weekLeft: .85, fableLeft: .85, shortLeft: .85, shortReset: 1.2, perDay: .7, heading: 2, nextReset: 1.15, nextBill: 1, resets: 1.5, leftAt: 1, usedIn: 1, resetsIn: 3 };
   const grid = compact ? ` style="--table-columns:minmax(0,2.2fr) ${shownCols.map((c) => `minmax(0,${weights[c.id] || 1}fr)`).join(" ")}"` : "";
   return `<div class="ttbl${compact ? " compact" : ""}" role="table"${grid}>${head}${rows.join("")}</div>`;
 }
