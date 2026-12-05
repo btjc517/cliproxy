@@ -278,6 +278,14 @@ test('every page says which page it is', async () => {
   assert.match(accountsScreen.view({}).html, /<div class="bar titled"><span class="title">Accounts<\/span>/);
 });
 
+test('a time in the coming months is written without its year', async () => {
+  const { fullTime } = await import('../../internal/api/dashboard/screens/telemetry.js');
+  const at = Date.parse('2026-12-05T12:00:00Z');
+  assert.doesNotMatch(fullTime(Date.parse('2027-01-04T12:05:00Z'), at), /2027/, 'next month, in another year');
+  assert.match(fullTime(Date.parse('2027-01-04T12:05:00Z'), at), /^Mon 4 Jan, /);
+  assert.match(fullTime(Date.parse('2028-03-01T12:00:00Z'), at), /2028/, 'far enough away to need it');
+});
+
 test('working accounts are counted per provider, not as one sum', () => {
   assert.equal(countsText([{ provider: 'claude', have: 1, total: 6 }, { provider: 'codex', have: 2, total: 2 }]), '1 of 6 Claude · 2 of 2 Codex');
   assert.equal(countsText([{ provider: 'claude', have: 3, total: 6 }, { provider: 'codex', have: 0, total: 0 }]), '3 of 6');
@@ -347,7 +355,8 @@ test('an Allowance row says why its account is not counted as working', () => {
   const ctx = panelContext({ key: 'why-test', window: { start: now - HOUR, end: now + 3 * HOUR }, range: null }, accountScope());
   const html = tableHtml({ columns: ['weekLeft', 'perDay', 'heading', 'nextReset'] }, ctx);
   const row = (id) => text(html.split(`data-row-acct="${id}">`)[1].split('<div class="tr ')[0]);
-  assert.match(row('fableout'), /31% 0% .*Fable week used up Back /);
+  assert.match(row('fableout'), /31% 0% .*Fable week used up · Back /);
+  assert.doesNotMatch(html, /class="two"><span>/, 'one line a row: the detail is inline, not a second line');
   assert.doesNotMatch(row('fableout'), /Lasts to reset|Runs out/);
   assert.match(row('weekout'), /Week used up/);
   assert.match(row('reserve'), /Fable week used up/);
