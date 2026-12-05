@@ -276,6 +276,19 @@ test('every page says which page it is', async () => {
   const accountsScreen = await import('../../internal/api/dashboard/screens/accounts.js');
   assert.match(overview.view().html, /<div class="bar titled"><span class="title">Overview<\/span>/);
   assert.match(accountsScreen.view({}).html, /<div class="bar titled"><span class="title">Accounts<\/span>/);
+  const sessionsScreen = await import('../../internal/api/dashboard/screens/sessions.js');
+  assert.match(sessionsScreen.view({}).html, /<div class="bar wrap titled">\s*<span class="title">Sessions<\/span>\s*<div class="tabs">/, 'ahead of its tabs');
+});
+
+test('the timeline writes an account on one line, as the tables do', async () => {
+  const fs = await import('node:fs');
+  const css = fs.readFileSync(new URL('../../internal/api/dashboard/app.css', import.meta.url), 'utf8');
+  const rule = css.match(/\.tl-row \.nm \{([^}]*)\}/)[1];
+  assert.match(rule, /white-space: nowrap/);
+  assert.match(rule, /text-overflow: ellipsis/);
+  assert.doesNotMatch(rule, /flex-direction: column/, 'the domain is not a second line');
+  const src = fs.readFileSync(new URL('../../internal/api/dashboard/screens/timeline.js', import.meta.url), 'utf8');
+  assert.match(src, /<span class="nm" title="\$\{esc\(e\)\}">/, 'a name cut short is whole in its tooltip');
 });
 
 test('a time in the coming months is written without its year', async () => {

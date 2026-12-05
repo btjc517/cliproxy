@@ -579,7 +579,7 @@ a.tr:hover, .tr.click:hover { background: var(--hover); cursor: pointer; }
 .tlhead .muted { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tlwrap { overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; }
 .tl { position: relative; padding: 0 12px; min-width: 860px; }
-.tl .lab { width: 220px; flex-shrink: 0; display: flex; align-items: center; gap: 8px; min-width: 0; }
+.tl .lab { width: 240px; flex-shrink: 0; display: flex; align-items: center; gap: 8px; min-width: 0; }
 .tl .area { flex: 1 1 0; min-width: 0; position: relative; }
 .tl-cal { display: flex; height: 40px; }
 .tl-cal .m { position: absolute; top: 0; margin-left: 4px; font-weight: 500; white-space: nowrap; }
@@ -608,9 +608,10 @@ a.tr:hover, .tr.click:hover { background: var(--hover); cursor: pointer; }
 .tl-strip span.hide { color: transparent; }
 .tl-row { display: flex; align-items: center; height: 48px; }
 .tl-row .sw { width: 16px; flex-shrink: 0; display: flex; justify-content: center; }
-.tl-row .nm { display: flex; flex-direction: column; min-width: 0; }
-.tl-row .nm b { font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.tl-row .nm span { color: var(--muted-fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* One line, name@domain, as every table writes an account. */
+.tl-row .nm { display: block; min-width: 0; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tl-row .nm b { font-weight: 500; }
+.tl-row .nm span { color: var(--muted-fg); }
 .tl-row .area { height: 48px; }
 .tl-row svg.tlsvg { position: absolute; left: 0; top: 0; width: 100%; height: 48px; overflow: visible; }
 .tl-row svg.tlsvg path { vector-effect: non-scaling-stroke; }

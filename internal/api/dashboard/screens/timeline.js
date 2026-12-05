@@ -184,7 +184,7 @@ function nameCell(a, color) {
   const e = String(a.email || a.id);
   const at = e.indexOf("@");
   const [user, host] = at > 0 ? [e.slice(0, at), e.slice(at)] : [e, ""];
-  return `<div class="lab"><span class="sw"><i class="sq" style="background:${color}"></i></span><span class="nm"><b>${esc(user)}</b>${host ? `<span>${esc(host)}</span>` : ""}</span></div>`;
+  return `<div class="lab"><span class="sw"><i class="sq" style="background:${color}"></i></span><span class="nm" title="${esc(e)}"><b>${esc(user)}</b>${host ? `<span>${esc(host)}</span>` : ""}</span></div>`;
 }
 
 const lab = (x, html, cls = "") => `<span class="tl-lab ${cls}" style="left:${pc(x)}">${html}</span>`;
