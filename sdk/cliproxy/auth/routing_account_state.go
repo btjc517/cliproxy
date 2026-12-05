@@ -171,7 +171,7 @@ func (s *RoutingState) lanesFor(provider string, auths []*Auth) []routeLane {
 // accountState works out what one account can do now, for each lane. It uses
 // the checks the router itself makes before it places a session: the
 // credential's block, the provider's refusal and the meters the model draws on.
-func accountState(auth *Auth, account *accountRouting, lanes []routeLane, scored bool, now time.Time) AccountStateView {
+func accountState(auth *Auth, account *accountRouting, lanes []routeLane, now time.Time) AccountStateView {
 	provider := strings.ToLower(strings.TrimSpace(auth.Provider))
 	if account == nil {
 		account = &accountRouting{}
@@ -217,7 +217,7 @@ func accountState(auth *Auth, account *accountRouting, lanes []routeLane, scored
 		if blocked {
 			view.Reason, view.Until = state.Text, state.Until
 		} else {
-			code, view.Reason, view.Until = laneBlock(auth, provider, account, lane.Model, scored, now)
+			code, view.Reason, view.Until = laneBlock(auth, provider, account, lane.Model, now)
 			view.Usable = code == ""
 		}
 		if view.Usable {
@@ -253,9 +253,9 @@ func accountState(auth *Auth, account *accountRouting, lanes []routeLane, scored
 // meters the model draws on. An empty code means nothing does. The hold is
 // read per model, as the router reads it, so one model's failure does not
 // close the account for the others.
-func laneBlock(auth *Auth, provider string, account *accountRouting, model string, scored bool, now time.Time) (code, reason string, until time.Time) {
+func laneBlock(auth *Auth, provider string, account *accountRouting, model string, now time.Time) (code, reason string, until time.Time) {
 	held, why, next := isAuthBlockedForModel(auth, model, now)
-	spent, isSpent := laneMeterSpent(provider, account, model, scored, now)
+	spent, isSpent := laneMeterSpent(provider, account, model, now)
 	if isSpent {
 		until = spent.ResetAt
 		if held && next.After(until) {
@@ -279,12 +279,7 @@ func laneBlock(auth *Auth, provider string, account *accountRouting, model strin
 
 // laneMeterSpent returns a used-up window that a request for model draws on:
 // the one that resets last, and of two that reset together the shared one.
-//
-// scored says the scorer places sessions. It keeps work off a shared window
-// from fullMeterUtilization up. The other routers do not read shared windows
-// at all, so without it a shared window counts only once the provider itself
-// refuses it. A model family's own allowance moves work under every router.
-func laneMeterSpent(provider string, account *accountRouting, model string, scored bool, now time.Time) (Meter, bool) {
+func laneMeterSpent(provider string, account *accountRouting, model string, now time.Time) (Meter, bool) {
 	var out Meter
 	found := false
 	for _, meter := range account.Meters {
@@ -293,9 +288,6 @@ func laneMeterSpent(provider string, account *accountRouting, model string, scor
 		}
 		effective, spent := meterSpent(*meter, now)
 		if !spent {
-			continue
-		}
-		if !scored && isSharedMeterName(effective.Name) && effective.Utilization < 1 && !strings.EqualFold(effective.Status, "rejected") {
 			continue
 		}
 		later := effective.ResetAt.After(out.ResetAt)
@@ -364,11 +356,9 @@ func (s *RoutingState) markStandby(auths []*Auth, lanes []routeLane, states map[
 // count of usable accounts per lane.
 func (s *RoutingState) providerStates(provider string, auths []*Auth, now time.Time) (map[string]AccountStateView, []LaneSummary) {
 	lanes := s.lanesFor(provider, auths)
-	mode, _ := s.Scorer()
-	scored := mode == "live"
 	states := make(map[string]AccountStateView, len(auths))
 	for _, auth := range auths {
-		states[auth.ID] = accountState(auth, s.account(auth.ID), lanes, scored, now)
+		states[auth.ID] = accountState(auth, s.account(auth.ID), lanes, now)
 	}
 	s.markStandby(auths, lanes, states, now)
 	summaries := make([]LaneSummary, 0, len(lanes))

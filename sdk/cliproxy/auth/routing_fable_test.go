@@ -57,7 +57,7 @@ func TestScoredSelectorSkipsAccountOutOfFableWeek(t *testing.T) {
 	reset := routerTestNow.Add(72 * time.Hour)
 	// The spent account would otherwise win: it has more of its week at risk.
 	setMeter(state, spent.ID, "claude", Meter{Name: "7d", Utilization: 0.1, ResetAt: reset})
-	setMeter(state, spent.ID, "claude", Meter{Name: claudeFableClaim, Utilization: 0.99, ResetAt: reset})
+	setMeter(state, spent.ID, "claude", Meter{Name: claudeFableClaim, Utilization: 1, ResetAt: reset})
 	setMeter(state, open.ID, "claude", Meter{Name: "7d", Utilization: 0.6, ResetAt: reset})
 	setMeter(state, open.ID, "claude", Meter{Name: claudeFableClaim, Utilization: 0.2, ResetAt: reset})
 	scorer := NewScoredSelector(ScorerConfig{}, state)
@@ -201,7 +201,7 @@ func TestSessionAffinityMovesFableChatOffSpentAccount(t *testing.T) {
 	}
 
 	// With every account out of its Fable week nothing is gained by moving.
-	setMeter(defaultRoutingState, other, "claude", Meter{Name: claudeFableClaim, Utilization: 0.99, ResetAt: reset})
+	setMeter(defaultRoutingState, other, "claude", Meter{Name: claudeFableClaim, Utilization: 1, ResetAt: reset})
 	if got := pick("chat-fable", fable); got != other {
 		t.Fatalf("with every account spent the chat moved to %s, want it kept on %s", got, other)
 	}
@@ -279,15 +279,54 @@ func refuseForTest(authID string) {
 	account.Health = AccountHealth{LastFailureAt: time.Now().Add(-time.Minute), LastFailureStatus: http.StatusPaymentRequired}
 }
 
+// The router holds nothing back: an account the provider still reports
+// allowance on, however little, takes Fable work and reads as usable. Only a
+// full reading or the provider's own refusal ends it. Ben, 5 Dec 2026: a rule
+// that stopped at 98% left an account with 2% of its Fable week idle.
+func TestLastOfTheFableWeekIsUsed(t *testing.T) {
+	reset := routerTestNow.Add(72 * time.Hour)
+	for name, tc := range map[string]struct {
+		meter Meter
+		spent bool
+	}{
+		"98% used":           {Meter{Name: claudeFableClaim, Utilization: 0.98, ResetAt: reset}, false},
+		"99.9% used":         {Meter{Name: claudeFableClaim, Utilization: 0.999, ResetAt: reset}, false},
+		"fully used":         {Meter{Name: claudeFableClaim, Utilization: 1, ResetAt: reset}, true},
+		"provider refuses":   {Meter{Name: claudeFableClaim, Utilization: 0.9, Status: "rejected", ResetAt: reset}, true},
+		"full, reset passed": {Meter{Name: claudeFableClaim, Utilization: 1, ResetAt: routerTestNow.Add(-time.Minute)}, false},
+	} {
+		state := newTestRoutingState(routerTestNow)
+		state.SetScorer("live", ScorerConfig{})
+		auth := routerTestAuth("a-last", "claude", "last@example.com")
+		setMeter(state, auth.ID, "claude", Meter{Name: "7d", Utilization: 0.3, ResetAt: reset})
+		setMeter(state, auth.ID, "claude", tc.meter)
+
+		if _, spent := meterSpent(tc.meter, routerTestNow); spent != tc.spent {
+			t.Errorf("%s: spent = %v, want %v", name, spent, tc.spent)
+		}
+		ranked := NewScoredSelector(ScorerConfig{}, state).rankAvailable("claude-fable-5-2", []*Auth{auth}, routerTestNow)
+		if len(ranked) != 1 || ranked[0].Excluded != tc.spent {
+			t.Errorf("%s: the scorer leaves the account out = %+v, want %v", name, ranked, tc.spent)
+		}
+		if _, spent := state.modelAllowanceSpent(auth.ID, "claude", "claude-fable-5-2", routerTestNow); spent != tc.spent {
+			t.Errorf("%s: Fable chats move off the account = %v, want %v", name, spent, tc.spent)
+		}
+		lane := state.Dashboard([]*Auth{auth}, routerTestNow).Accounts[auth.ID].State.Lanes[0]
+		if lane.Key != LaneFable || lane.Usable == tc.spent {
+			t.Errorf("%s: the screens read Fable usable = %v, want %v (%+v)", name, lane.Usable, !tc.spent, lane)
+		}
+	}
+}
+
 // An account the provider has just refused cannot take over a Fable chat: with
-// one account nearly out of its Fable week and the other refused, every way a
+// one account out of its Fable week and the other refused, every way a
 // request is routed stays on the account that still answers.
 func TestFableChatDoesNotMoveToRefusedAccount(t *testing.T) {
 	selector := NewSessionAffinitySelectorWithConfig(SessionAffinityConfig{Fallback: &SoonestResetSelector{}, TTL: time.Hour})
 	defer selector.Stop()
-	nearlyOut := &Auth{ID: "fable-refused-a", Provider: "claude"}
+	fableOut := &Auth{ID: "fable-refused-a", Provider: "claude"}
 	refused := &Auth{ID: "fable-refused-b", Provider: "claude"}
-	fableRoutingTestAuths(t, nearlyOut, refused)
+	fableRoutingTestAuths(t, fableOut, refused)
 	const fable = "claude-fable-5-2"
 	pick := func(opts cliproxyexecutor.Options, offered ...*Auth) string {
 		t.Helper()
@@ -305,22 +344,22 @@ func TestFableChatDoesNotMoveToRefusedAccount(t *testing.T) {
 	}
 	turn1 := `{"messages":[{"role":"system","content":"fable-refused-sys"},{"role":"user","content":"first question"}]}`
 	turn2 := `{"messages":[{"role":"system","content":"fable-refused-sys"},{"role":"user","content":"first question"},{"role":"assistant","content":"an answer"},{"role":"user","content":"second question"}]}`
-	if pick(session("refused-chat"), nearlyOut) != nearlyOut.ID || pick(conversation(turn1), nearlyOut) != nearlyOut.ID {
+	if pick(session("refused-chat"), fableOut) != fableOut.ID || pick(conversation(turn1), fableOut) != fableOut.ID {
 		t.Fatal("test setup: the chats did not start on the first account")
 	}
-	setMeter(defaultRoutingState, nearlyOut.ID, "claude", Meter{Name: claudeFableClaim, Utilization: 0.985, ResetAt: time.Now().Add(72 * time.Hour)})
+	setMeter(defaultRoutingState, fableOut.ID, "claude", Meter{Name: claudeFableClaim, Utilization: 1, ResetAt: time.Now().Add(72 * time.Hour)})
 	refuseForTest(refused.ID)
 
-	if got := pick(session("refused-chat"), nearlyOut, refused); got != nearlyOut.ID {
+	if got := pick(session("refused-chat"), fableOut, refused); got != fableOut.ID {
 		t.Fatalf("the pinned chat moved to the refused account %s", got)
 	}
-	if got := pick(conversation(turn2), nearlyOut, refused); got != nearlyOut.ID {
+	if got := pick(conversation(turn2), fableOut, refused); got != fableOut.ID {
 		t.Fatalf("the conversation-matched chat moved to the refused account %s", got)
 	}
-	if got := pick(session("refused-new-chat"), nearlyOut, refused); got != nearlyOut.ID {
+	if got := pick(session("refused-new-chat"), fableOut, refused); got != fableOut.ID {
 		t.Fatalf("a new chat started on the refused account %s", got)
 	}
-	if got := pick(cliproxyexecutor.Options{}, nearlyOut, refused); got != nearlyOut.ID {
+	if got := pick(cliproxyexecutor.Options{}, fableOut, refused); got != fableOut.ID {
 		t.Fatalf("a request with no session went to the refused account %s", got)
 	}
 }

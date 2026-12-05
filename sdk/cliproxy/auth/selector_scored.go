@@ -13,8 +13,6 @@ import (
 
 const (
 	defaultMaxSessionsPerAccount = 6
-	// fullMeterUtilization is the share at which a window counts as used up.
-	fullMeterUtilization = 0.98
 	// shortWindowCaution is the 5-hour share above which a new session risks
 	// having to move before the window resets.
 	shortWindowCaution = 0.85
