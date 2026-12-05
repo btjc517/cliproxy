@@ -12,6 +12,7 @@ import * as settings from "./screens/settings.js";
 import * as resets from "./screens/resets.js";
 import { V, allViews, loadViews, redirect, viewHref } from "./screens/views.js";
 import { viewMenu, newViewFromSidebar } from "./screens/viewmenus.js";
+import { initSidebar, toggleButton, handleHtml } from "./sidebar.js";
 
 const NAV = [
   { id: "overview", href: "#/", label: "Overview", icon: "overview" },
@@ -26,9 +27,9 @@ const MORE = `<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"
 // Nav links, then the Telemetry group: built-in views, saved views in the
 // order they were made, and a row to make a new one.
 function navLinks() {
-  const links = NAV.map((n) => `<a href="${n.href}" data-nav="${n.id}">${icon(n.icon)}<span>${n.label}</span></a>`).join("");
-  const views = allViews(V.store).map((v) => `<div class="vrow" data-vrow="${esc(v.id)}"><a href="${viewHref(v.id)}" data-nav="view:${esc(v.id)}">${icon(VIEW_ICON[v.id] || "stack")}<span>${esc(v.name)}</span></a><button class="vmore" data-vmore="${esc(v.id)}" data-anchor="vmore-${esc(v.id)}" aria-label="${esc(v.name)} options" aria-haspopup="menu">${MORE}</button></div>`).join("");
-  return `${links}<div class="navlabel">Telemetry</div>${views}<a href="#/telemetry" class="newview" data-newview>${icon("plus")}<span>New view</span></a>`;
+  const links = NAV.map((n) => `<a href="${n.href}" data-nav="${n.id}" data-rail-tip>${icon(n.icon)}<span data-reveal>${n.label}</span></a>`).join("");
+  const views = allViews(V.store).map((v) => `<div class="vrow" data-vrow="${esc(v.id)}"><a href="${viewHref(v.id)}" data-nav="view:${esc(v.id)}" data-rail-tip>${icon(VIEW_ICON[v.id] || "stack")}<span data-reveal>${esc(v.name)}</span></a><button class="vmore" data-vmore="${esc(v.id)}" data-anchor="vmore-${esc(v.id)}" aria-label="${esc(v.name)} options" aria-haspopup="menu">${MORE}</button></div>`).join("");
+  return `${links}<div class="navlabel"><span data-reveal>Telemetry</span></div>${views}<a href="#/telemetry" class="newview" data-newview data-rail-tip>${icon("plus")}<span data-reveal>New view</span></a>`;
 }
 
 function route() {
@@ -74,16 +75,20 @@ function hostName() {
 function shell() {
   app.innerHTML = `
     <aside class="side">
-      <div class="brand">${icon("share", 18, "var(--fg)")}<span class="strong">CLI proxy</span><span class="muted">Personal</span></div>
-      <nav class="nav" id="nav"></nav>
-      <div class="spacer"></div>
-      <div class="nav foot only-wide">
-        <a href="#/settings" data-nav="settings">${icon("settings")}<span>Settings</span></a>
-        <div class="host">${icon("server")}<span id="hostname"></span><span class="muted">Tailnet</span></div>
-      </div>
+      <div class="sideclip"><div class="sideinner">
+        <div class="brand"><span class="mark">${icon("share", 18, "var(--fg)")}</span><span class="strong" data-reveal>CLI proxy</span><span class="muted" data-reveal>Personal</span>${toggleButton()}</div>
+        <nav class="nav" id="nav"></nav>
+        <div class="spacer"></div>
+        <div class="nav foot only-wide">
+          <a href="#/settings" data-nav="settings" data-rail-tip>${icon("settings")}<span data-reveal>Settings</span></a>
+          <div class="host" data-rail-tip>${icon("server")}<span id="hostname" data-reveal></span><span class="muted" data-reveal>Tailnet</span></div>
+        </div>
+      </div></div>
+      ${handleHtml()}
     </aside>
     <main class="main" id="main"></main>`;
   drawNav();
+  initSidebar(app);
 }
 
 // Redraws the sidebar when the views in it change.
@@ -92,7 +97,7 @@ function drawNav() {
   if (sig === navSig) return;
   navSig = sig;
   const nav = document.getElementById("nav");
-  nav.innerHTML = `${navLinks()}<a class="only-narrow" href="#/settings" data-nav="settings">${icon("settings")}<span>Settings</span></a>`;
+  nav.innerHTML = `${navLinks()}<a class="only-narrow" href="#/settings" data-nav="settings">${icon("settings")}<span data-reveal>Settings</span></a>`;
   nav.querySelectorAll("[data-vmore]").forEach((b) => { b.onclick = (e) => { e.preventDefault(); viewMenu(b, b.dataset.vmore); }; });
   nav.querySelector("[data-newview]").onclick = (e) => { e.preventDefault(); newViewFromSidebar(); };
 }

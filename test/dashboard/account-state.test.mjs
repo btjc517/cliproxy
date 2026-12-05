@@ -244,6 +244,40 @@ test('a cancelled plan reads quietly as no plan, never as an error', () => {
   assert.equal(queue('claude').rest.at(-1).id, id);
 });
 
+test('the chart counts out of every account, like the rest of its page', () => {
+  // An account with no reading has no line. The chart said "of 4" while the
+  // panel under it said "of 5": one total per page.
+  pool();
+  delete S.data.allowance.refused;
+  const ctx = panelContext({ key: 'total-test', window: { start: now - HOUR, end: now + 3 * HOUR }, range: null }, accountScope());
+  const panel = buildPanel('allowance', {}, { ...ctx, labels: true });
+  assert.match(panel.figure, /^\d of 5 Claude · \d of 1 Codex$/);
+});
+
+test('the figures keep their row whatever the legend needs', async () => {
+  // Five long account names beside the figures took the whole row and folded
+  // the figures into a column. The legend has a row of its own.
+  const { timeStrip } = await import('../../internal/api/dashboard/screens/strip.js');
+  pool();
+  const strip = timeStrip({ key: 'row-test', sc: accountScope() }).html;
+  const row = strip.split('<div class="figrow">')[1].split('<div class="tstrip-plot">')[0];
+  const figend = row.split('<div class="figend">')[1].split('</div>')[0];
+  assert.doesNotMatch(figend, /class="legend"/, 'no legend beside the figures');
+  assert.match(strip, /<div[^>]*class="figtop"[^>]*><div class="figrow">/);
+  const css = (await import('node:fs')).readFileSync(new URL('../../internal/api/dashboard/app.css', import.meta.url), 'utf8');
+  assert.match(css, /\.figtabs \{[^}]*flex: 1 1 auto; min-width: 0;/, 'the figures take the row and wrap only when they must');
+  assert.match(css, /\.figend \{[^}]*flex-shrink: 0;/);
+});
+
+test('every page says which page it is', async () => {
+  // With the sidebar folded to icons, the header is the only name on screen.
+  pool();
+  const overview = await import('../../internal/api/dashboard/screens/overview.js');
+  const accountsScreen = await import('../../internal/api/dashboard/screens/accounts.js');
+  assert.match(overview.view().html, /<div class="bar titled"><span class="title">Overview<\/span>/);
+  assert.match(accountsScreen.view({}).html, /<div class="bar titled"><span class="title">Accounts<\/span>/);
+});
+
 test('working accounts are counted per provider, not as one sum', () => {
   assert.equal(countsText([{ provider: 'claude', have: 1, total: 6 }, { provider: 'codex', have: 2, total: 2 }]), '1 of 6 Claude · 2 of 2 Codex');
   assert.equal(countsText([{ provider: 'claude', have: 3, total: 6 }, { provider: 'codex', have: 0, total: 0 }]), '3 of 6');

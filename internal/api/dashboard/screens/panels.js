@@ -401,12 +401,16 @@ export function countsText(groups) {
   if (shown.length < 2) return shown.length ? `${shown[0].have} of ${shown[0].total}` : "0 of 0";
   return shown.map((g) => `${g.have} of ${g.total} ${providerTitle(g.provider)}`).join(" · ");
 }
-// Counts of lines per provider, Claude first: have counts the lines that pass.
-function lineCounts(ls, pass) {
+// Counts per provider, Claude first: have counts the lines that pass, out of
+// every account in scope, so the total matches the one the page's other
+// counts use. An account with no reading has no line and does not pass. A
+// provider with no line at all has no such allowance and is left out.
+function lineCounts(ls, pass, ids) {
   const prov = new Map(accounts().map((a) => [a.id, a.provider]));
   return ["claude", "codex"].map((provider) => {
     const mine = ls.filter((l) => prov.get(l.id) === provider);
-    return { provider, have: mine.filter(pass).length, total: mine.length };
+    const inScope = ids ? ids.filter((id) => prov.get(id) === provider).length : mine.length;
+    return { provider, have: mine.filter(pass).length, total: mine.length ? Math.max(inScope, mine.length) : 0 };
   });
 }
 
@@ -582,12 +586,12 @@ function allowancePanel(ctx, o) {
     // The selection's own end, wherever the window is: a pan or zoom must
     // not change what the figure says about it.
     const t = ctx.range.end;
-    figure = countsText(lineCounts(ls, (l) => (leftAt(l, t, now) ?? 0) > 0));
+    figure = countsText(lineCounts(ls, (l) => (leftAt(l, t, now) ?? 0) > 0, ctx.sc.ids));
     qual = `have allowance by ${endText(ctx.range.end, now)}`;
   } else {
     // How many accounts have this allowance to use now, by the same state
     // every other screen counts with.
-    figure = countsText(lineCounts(ls, (l) => hasAllowanceNow(l.id, win, l.tr)));
+    figure = countsText(lineCounts(ls, (l) => hasAllowanceNow(l.id, win, l.tr), ctx.sc.ids));
     qual = `have ${WINDOW_NAME[win].toLowerCase().replace("fable", "Fable")} allowance now`;
     const weeklyBlocked = ls.filter((l) => l.tr.blockedByWeek).length;
     if (weeklyBlocked) qual += ` · ${weeklyBlocked} at weekly limit`;

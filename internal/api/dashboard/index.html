@@ -12,6 +12,15 @@
 <script>
   // Apply a saved theme before first paint.
   try { var t = localStorage.getItem("cliproxy-dashboard-theme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch (e) {}
+  // And the sidebar's saved width and state, so the page does not jump.
+  try {
+    var sb = JSON.parse(localStorage.getItem("cliproxy-dashboard-sidebar") || "null");
+    if (sb && typeof sb === "object") {
+      var w = Math.round(Math.max(200, Math.min(320, Number(sb.width) || 232)));
+      document.documentElement.style.setProperty("--side-w", w + "px");
+      if (sb.open === false) { document.documentElement.dataset.side = "rail"; document.documentElement.dataset.sideRail = "true"; }
+    }
+  } catch (e) {}
 </script>
 </head>
 <body>

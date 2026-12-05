@@ -29,7 +29,7 @@ class El {
     this.attrs = { ...attrs };
     this.children = [];
     this.parent = null;
-    this.style = {};
+    this.style = { setProperty(k, v) { this[k] = String(v); }, removeProperty(k) { delete this[k]; }, getPropertyValue(k) { return this[k] || ''; } };
     this.listeners = {};
     this.hidden = false;
     this.scrollTop = 0;

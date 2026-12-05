@@ -830,7 +830,7 @@ export const zoomHint = () => (hintShown() ? `<span class="zoomhint">Pinch or Ct
 
 // "Back to now" for a group's header, when its window has moved.
 export function backToNow(attr) {
-  return `<button class="backnow" ${attr}><svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M17 12H3" fill="none" stroke="var(--icon)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="m11 18 6-6-6-6" fill="none" stroke="var(--icon)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M21 5v14" fill="none" stroke="var(--icon)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Back to now</span></button>`;
+  return `<button class="backnow" ${attr}><svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M17 12H3" fill="none" stroke="var(--icon)" stroke-width="2.143" stroke-linecap="round" stroke-linejoin="round"/><path d="m11 18 6-6-6-6" fill="none" stroke="var(--icon)" stroke-width="2.143" stroke-linecap="round" stroke-linejoin="round"/><path d="M21 5v14" fill="none" stroke="var(--icon)" stroke-width="2.143" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Back to now</span></button>`;
 }
 
 // "Selection, 9 to 12 Oct, 3 days" with a Clear link, for a header or table head.

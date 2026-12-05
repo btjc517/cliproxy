@@ -227,7 +227,7 @@ export function view() {
     : "A reset clears an account's limit before it resets by itself. The providers grant them from time to time, and new ones show here within 20 minutes.";
 
   const html = `
-    <div class="bar titled"><span class="title">Resets</span><div class="end">${region("rs|read", esc(readAt("Read")), "span", `class="muted nowrap"`)}</div></div>
+    <div class="bar titled"><span class="title">Resets</span><div class="end">${region("rs|read", esc(readAt("Live, read")), "span", `class="muted nowrap"`)}</div></div>
     <div class="body">
       ${region("rs|lead", `<div class="resetlead"><div class="bignum"><span class="v">${esc(headline)}</span></div><div class="muted">${esc(sub)}</div></div>`, "div", `style="display:contents"`)}
       <div class="setgrp tight">

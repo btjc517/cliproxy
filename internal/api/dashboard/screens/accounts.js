@@ -43,7 +43,7 @@ export function view(ctx) {
     ],
   });
   const html = `
-    <div class="bar"><div class="end"><a class="btn" href="#/accounts/add">${icon("plus", 14, "var(--fg)")}Add account</a>${accountPicker()}</div></div>
+    <div class="bar titled"><span class="title">Accounts</span><div class="end"><a class="btn" href="#/accounts/add">${icon("plus", 14, "var(--fg)")}Add account</a>${accountPicker()}</div></div>
     <div class="body">
       ${tbl.html}
       <div class="tfoot">${tbl.count} of ${all.length}</div>
