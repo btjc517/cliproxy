@@ -51,13 +51,15 @@ export function timeStrip({ key, sc }) {
   const usageMetric = ["requests", "tokens", "cost"].includes(metric.id);
   const leg = !ts.range && usageMetric && format === "lines" && shown.length > 1 ? `<div class="legend">${legendHtml(shown.map((id) => ({ label: nm[id] || id, color: accountColor(id) })))}</div>` : "";
   const fmtToggle = FORMATS[metric.id] ? `<div class="po" role="group" aria-label="Chart format">${[["lines", "Lines"], ["bars", "Bars"]].map(([id, label]) => `<button class="${format === id ? "on" : ""}" data-strip-format="${id}" aria-pressed="${format === id}">${label}</button>`).join(`<span aria-hidden="true">·</span>`)}</div>` : "";
-  const end = ts.range ? selectionLabel(ts.range, "data-strip-clear") : `${leg}${ts.moved ? backToNow("data-strip-home") : ""}`;
+  const end = ts.range ? selectionLabel(ts.range, "data-strip-clear") : ts.moved ? backToNow("data-strip-home") : "";
   const provs = accounts().filter((a) => sc.ids.includes(a.id)).map((a) => a.provider);
   const note = metric.id === "cost" ? `<div class="muted cnote">${esc(costNote(provs))}</div>` : "";
   // The figures and the row's end follow the window: regions, so a pan or
-  // zoom redraws them with the plot and nothing else.
+  // zoom redraws them with the plot and nothing else. The legend has a row of
+  // its own under the figures: beside them, a few long account names took the
+  // whole row and folded the figures into a column.
   const html = `<div class="figs tstrip" data-strip="${esc(key)}">
-    ${region(key + "|figs", `<div class="figtabs">${figs}</div><div class="figend">${end}${fmtToggle}</div>`, "div", `class="figrow"`)}
+    ${region(key + "|figs", `<div class="figrow"><div class="figtabs">${figs}</div><div class="figend">${end}${fmtToggle}</div></div>${ts.range ? "" : leg}`, "div", `class="figtop"`)}
     <div class="tstrip-plot">${built.html}</div>${region(key + "|note", note, "div", `style="display:contents"`)}
   </div>`;
 

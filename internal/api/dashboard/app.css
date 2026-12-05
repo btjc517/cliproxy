@@ -19,6 +19,8 @@
   --vrow-hover: rgb(231 231 231 / 60%);
   --hover: #FAFAFA;
   --ring: #0A0A0A1A;
+  --seam-hover: #0A0A0A33;    /* the sidebar edge, on hover and while held (isomerra admin theme.css) */
+  --seam-held: #0A0A0A4D;
   --brand: #266DF0;           /* --color-app-brand */
   --brand-tint: #266DF012;
   --warn: #F99C00;
@@ -61,6 +63,8 @@
     --vrow-hover: #1C1C1C;
     --hover: #191A19;
     --ring: #FFFFFF1F;
+    --seam-hover: #FFFFFF2E;
+    --seam-held: #FFFFFF47;
     --brand: #5EA7FF;         /* --color-app-brand-dark */
     --brand-tint: #5EA7FF1F;
     --warn: #F99C00;
@@ -102,6 +106,8 @@
   --vrow-hover: #1C1C1C;
   --hover: #191A19;
   --ring: #FFFFFF1F;
+  --seam-hover: #FFFFFF2E;
+  --seam-held: #FFFFFF47;
   --brand: #5EA7FF;
   --brand-tint: #5EA7FF1F;
   --warn: #F99C00;
@@ -163,9 +169,50 @@ svg { display: block; flex-shrink: 0; }
 
 /* App frame: sidebar and content panel */
 .app { display: flex; height: 100vh; padding: 8px 8px 8px 0; }
-.side { width: 232px; flex-shrink: 0; display: flex; flex-direction: column; gap: 16px; padding: 8px 12px 4px; }
-.brand { height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px; margin-bottom: 4px; font-size: 13px; }
+/* The sidebar: 232 wide, or a 56 wide rail of icons. Its content is laid out
+   at the open width and the rail is a narrower window onto it, so an icon
+   sits at the same x in both and nothing reflows while the edge moves.
+   Numbers and motion from the isomerra admin shell; see sidebar.js. */
+:root {
+  --side-w: 232px; --rail-w: 56px; --side-cur: var(--side-w);
+  --motion-ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --motion-spring: linear(0, 0.143 10%, 0.383 20%, 0.592 30%, 0.743 40%, 0.844 50%, 0.907 60%, 0.946 70%, 0.969 80%, 0.982 90%, 1);
+}
+:root[data-side="rail"] { --side-cur: var(--rail-w); }
+.side { width: var(--side-cur); flex-shrink: 0; position: relative; transition: width 160ms var(--motion-spring); }
+.sideclip { height: 100%; overflow: hidden; }
+.sideinner { width: var(--side-w); height: 100%; display: flex; flex-direction: column; gap: 16px; padding: 8px 12px 4px; }
+.brand { position: relative; height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 4px 0 7px; margin-bottom: 4px; font-size: 13px; white-space: nowrap; }
+.brand .mark { display: inline-flex; transition: opacity 80ms var(--motion-ease); }
 .brand svg path { stroke: var(--fg); }
+.sidetoggle { width: 24px; height: 24px; margin-left: auto; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; color: var(--icon); transition: opacity 80ms var(--motion-ease); }
+.sidetoggle:hover { background: var(--nav-hover); color: var(--fg); }
+.sidetoggle svg path { stroke: currentColor; }
+.sidetoggle svg .cell { stroke: none; }
+:root[data-side="rail"] .sidetoggle .cell { display: none; }
+[data-reveal] { transition: opacity 80ms var(--motion-ease), filter 80ms var(--motion-ease); }
+.sidehandle { position: absolute; top: 0; right: -4px; bottom: 0; z-index: 3; width: 8px; cursor: col-resize; touch-action: none; outline: 0; }
+.sidehandle i { position: absolute; top: 0; bottom: 0; left: 4px; width: 14px; border-radius: 14px 0 0 14px; box-shadow: inset 0 0 0 1px currentColor; color: var(--seam-hover); -webkit-mask-image: linear-gradient(to right, #000, transparent); mask-image: linear-gradient(to right, #000, transparent); opacity: 0; transition: opacity 80ms var(--motion-ease); pointer-events: none; }
+.sidehandle:hover i, .sidehandle:focus-visible i { opacity: 1; }
+:root[data-side-resizing] .sidehandle i { opacity: 1; color: var(--seam-held); }
+:root[data-side-resizing] .side, :root[data-side-resizing] .side * { transition: none !important; }
+.sidetip { position: fixed; z-index: 55; display: flex; align-items: center; gap: 8px; pointer-events: none; }
+.sidetip[hidden] { display: none; }
+.sidetip kbd { min-width: 18px; height: 18px; padding: 0 4px; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; background: var(--surface-2); color: var(--muted-fg); font: 400 11px/1 var(--font-sans); }
+@media (min-width: 861px) {
+  /* The rail's own look waits until the width has settled (data-side-rail). */
+  :root[data-side-rail] .side [data-reveal] { visibility: hidden; opacity: 0; filter: blur(4px); }
+  :root[data-side-rail] .nav a, :root[data-side-rail] .nav .vrow, :root[data-side-rail] .host { width: 32px; }
+  :root[data-side-rail] .nav .vrow .vmore { display: none !important; }
+  :root[data-side-rail] .nav .vrow:hover > a, :root[data-side-rail] .nav .vrow.open > a { padding-right: 8px; }
+  :root[data-side-rail] .navlabel { position: relative; }
+  :root[data-side-rail] .navlabel::after { content: ""; position: absolute; left: 4px; top: 50%; width: 24px; height: 1px; background: var(--hairline); }
+  /* In the rail the toggle sits over the mark and shows when the header is hovered or focused. */
+  :root[data-side-rail] .sidetoggle { position: absolute; left: 4px; top: 4px; margin: 0; opacity: 0; }
+  :root[data-side-rail] .brand:hover .sidetoggle, :root[data-side-rail] .sidetoggle:focus-visible { opacity: 1; }
+  :root[data-side-rail] .brand:hover .mark, :root[data-side-rail] .brand:focus-within .mark { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) { .side { transition: none; } }
 .nav { display: flex; flex-direction: column; gap: 2px; }
 .nav a { height: 30px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 6px; font-size: 13px; }
 .nav a:hover { background: var(--nav-hover); }
@@ -286,8 +333,9 @@ svg { display: block; flex-shrink: 0; }
 
 /* Figure strip with chart */
 .figs { padding: 16px 12px 20px; border-bottom: 1px solid var(--hairline); display: flex; flex-direction: column; gap: 16px; }
+.figtop { display: flex; flex-direction: column; gap: 12px; }
 .figrow { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
-.figtabs { display: flex; gap: 4px; flex-wrap: wrap; }
+.figtabs { display: flex; gap: 4px; flex-wrap: wrap; flex: 1 1 auto; min-width: 0; }
 .fig { min-width: 128px; padding: 10px 12px; border-radius: 10px; display: flex; flex-direction: column; gap: 4px; text-align: left; }
 .fig:hover { background: var(--hover); }
 .fig.on { background: var(--surface-3); box-shadow: var(--ring) 0 0 0 0.5px; }
@@ -350,8 +398,8 @@ svg { display: block; flex-shrink: 0; }
 .ctools { display: flex; align-items: center; gap: 4px; flex-shrink: 0; opacity: 0; transition: opacity .12s; }
 .chartbox:hover .ctools, .chartbox:focus-within .ctools, .chartbox.open .ctools { opacity: 1; }
 @media (hover: none) { .ctools { opacity: 1; } }
-.figend { display: flex; align-items: center; gap: 16px; padding: 10px 12px 0 0; }
-.figend .legend { padding: 0; }
+.figend { display: flex; align-items: center; gap: 16px; padding: 10px 12px 0 0; flex-shrink: 0; }
+.figtop > .legend { padding: 0 12px; flex-wrap: wrap; gap: 6px 16px; }
 /* The line under a chart of API cost, level with the chart's axis labels. */
 .cnote { padding: 0 12px; }
 .vsep { width: 1px; height: 16px; background: var(--hairline); }
@@ -662,7 +710,10 @@ a.pill:hover { filter: brightness(0.96); }
 .only-narrow, .nav a.only-narrow { display: none; }
 @media (max-width: 860px) {
   .app { flex-direction: column; height: auto; min-height: 100vh; padding: 0 0 8px; }
-  .side { width: auto; padding: 8px 8px 4px; gap: 4px; position: sticky; top: 0; z-index: 10; background: var(--bg); }
+  .side { width: auto; position: sticky; top: 0; z-index: 10; background: var(--bg); transition: none; }
+  .sideclip { overflow: visible; }
+  .sideinner { width: auto; padding: 8px 8px 4px; gap: 4px; }
+  .sidehandle, .sidetoggle { display: none; }
   .brand { margin: 0; padding: 0 8px; }
   .nav { flex-direction: row; overflow-x: auto; scrollbar-width: none; gap: 2px; }
   .nav::-webkit-scrollbar { display: none; }
@@ -689,7 +740,7 @@ a.pill:hover { filter: brightness(0.96); }
   .acctcols { flex-direction: column; gap: 10px; }
   .acctcol { padding-right: 0; }
   .figs { padding: 12px 4px 16px; }
-  .figrow .legend { display: none; }
+  .figtop > .legend { display: none; }
   .fig { min-width: 0; flex: 1 1 calc(33% - 4px); padding: 8px 12px; }
   .fig .v { font-size: 18px; }
   .chart { padding: 0 12px 0 4px; }
@@ -877,6 +928,10 @@ a.pill:hover { filter: brightness(0.96); }
 .range-card .range-account + .range-account { border-top: 1px solid var(--hairline); padding-top: 6px; }
 .range-dismiss { position: absolute; top: 5px; right: 5px; width: 24px; height: 24px; color: var(--muted-fg); font-size: 18px; border-radius: 4px; }
 .range-dismiss:hover { background: var(--surface-2); color: var(--fg); }
+/* A hint, so it shows while the pointer is on the plot and never sits on the data. */
+.tp-area .zoomhint { opacity: 0; transition: opacity .12s; }
+.tp-area:hover .zoomhint { opacity: 1; }
+@media (hover: none) { .tp-area .zoomhint { opacity: 1; } }
 .zoomhint { position: absolute; right: 8px; bottom: 8px; height: 24px; padding: 0 10px; border-radius: 999px; background: var(--surface-2); color: var(--muted-fg); font-size: 12px; line-height: 24px; white-space: nowrap; pointer-events: none; z-index: 1; }
 .backnow, .dispbtn { height: 24px; display: inline-flex; align-items: center; gap: 4px; padding: 0 6px; border-radius: 6px; font-size: 12px; white-space: nowrap; flex-shrink: 0; }
 .backnow:hover, .dispbtn:hover, .dispbtn.open { background: var(--surface-3); }
@@ -891,7 +946,7 @@ a.pill:hover { filter: brightness(0.96); }
 .tbar .vname:hover { background: var(--surface-2); }
 .tbar .star { width: 24px; height: 24px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
 .tbar .star:hover { background: var(--surface-2); }
-.tbar .star path { fill: none; stroke: var(--icon); stroke-width: 1.5; stroke-linejoin: round; }
+.tbar .star path { fill: none; stroke: var(--icon); stroke-width: 1.875; stroke-linejoin: round; }
 .tbar .star.on path { fill: var(--fg); stroke: var(--fg); }
 .tbar .vopts { width: 24px; height: 24px; border-radius: 6px; display: none; align-items: center; justify-content: center; flex-shrink: 0; }
 .tbar .vopts:hover { background: var(--surface-2); }

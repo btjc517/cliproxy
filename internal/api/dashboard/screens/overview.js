@@ -27,7 +27,7 @@ export function view() {
   const today = all.filter((s) => isToday(s.last_seen)).length;
 
   const html = `
-    <div class="bar"><div class="end">${region("ov|read", esc(readAt("Live, read")), "span", `class="muted nowrap"`)}${accountPicker()}</div></div>
+    <div class="bar titled"><span class="title">Overview</span><div class="end">${region("ov|read", esc(readAt("Live, read")), "span", `class="muted nowrap"`)}${accountPicker()}</div></div>
     <div class="body">
       ${region("ov|resets", suggestionBanner(), "div", `style="display:contents"`)}
       ${region("ov|accounts", accts.html, "div", `class="sec acctsec"`)}
