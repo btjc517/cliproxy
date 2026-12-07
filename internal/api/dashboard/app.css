@@ -1265,7 +1265,7 @@ a.brow:hover, .brow.click:hover { background: var(--hover); cursor: pointer; }
 .kmeter .trk i { display: block; height: 100%; border-radius: 2px; background: var(--meter-fill); }
 .kmeter .mfig { flex: 1 1 36px; min-width: 36px; text-align: right; color: var(--near); }
 .kmeter.amber .trk i { background: var(--warn-text); }
-.kmeter.empty .mfig { color: var(--warn-text); }
+.kmeter.spent .mfig { color: var(--warn-text); }
 
 /* The resets an account holds: a quiet icon button with a count */
 .rbtn { position: relative; width: 26px; height: 24px; margin-right: 5px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; color: var(--dim); }

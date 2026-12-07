@@ -46,7 +46,7 @@ function leftMeter(a, s, item, tr, now = Date.now()) {
   if (!item || noReading(s)) return "";
   if (item.notStarted) return meter(100);
   const v = left(item);
-  return meter(v, { tone: v <= 0 ? "amber empty" : tr?.runsOut && tr.runsOut - now < 2 * DAY ? "amber" : "" });
+  return meter(v, { tone: v <= 0 ? "amber spent" : tr?.runsOut && tr.runsOut - now < 2 * DAY ? "amber" : "" });
 }
 
 const refills = (s, item) => (item?.reset && !noReading(s) ? esc(whenShort(item.reset)) : "");
