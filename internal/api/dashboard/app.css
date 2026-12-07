@@ -1613,3 +1613,9 @@ a.brow:hover, .brow.click:hover { background: var(--hover); cursor: pointer; }
 @media (max-width: 860px) {
   .pgbar .vw-ib.vopts { display: inline-flex; }
 }
+
+/* A sheet figure that puts its measure on the account's chart. */
+.ac-pick { cursor: pointer; border-radius: 6px; margin: 0 -8px; padding: 0 8px; }
+.ac-pick:hover { background: var(--band); }
+.ac-pick.on { background: var(--lift); box-shadow: var(--lift-ring); }
+.ac-pick:focus-visible { outline: 1px solid var(--dim); outline-offset: -1px; }

@@ -94,8 +94,15 @@ function limitsSection(a, now) {
       const v = item.notStarted ? 100 : left(item);
       bar = meter(v, { tone: item.spent || v <= 0 ? "amber spent" : tr?.runsOut && tr.runsOut - now < 2 * DAY ? "amber" : "" });
     }
-    const reset = item.reset && !noReading(s) ? "refills " + whenShort(item.reset, now) : "";
-    return sheetRow({ name: muted(label), vals: [{ html: esc(reset), w: 96 }, { html: bar }] });
+    let reset = item.reset && !noReading(s) ? "refills " + whenShort(item.reset, now) : "";
+    let why = "";
+    // A used up week stops the 5-hour limit too, as the chart's tab says.
+    if (tr?.blockedByWeek && !noReading(s)) {
+      bar = meter(0, { tone: "amber spent" });
+      reset = tr.weeklyReset > now ? "back " + whenShort(tr.weeklyReset, now) : "";
+      why = "Weekly limit used up";
+    }
+    return sheetRow({ name: muted(label), attrs: why ? `title="${why}"` : "", vals: [{ html: esc(reset), w: 96 }, { html: bar }] });
   }).join("");
   return sheetSection("acp|limits", "Limits", rows || `<div class="shempty">No reading yet</div>`);
 }
@@ -124,7 +131,9 @@ function figuresSection(use) {
   const TITLES = { ttft: "Median time to the first token", throughput: "Median output tokens a second", failure: "Requests that failed" };
   const rows = use.figures.map((f) => sheetRow({
     name: muted(f.id === "ttft" ? "First token" : f.label),
-    attrs: TITLES[f.id] ? `title="${TITLES[f.id]}"` : "",
+    // A figure is also how its measure is put on the chart.
+    cls: "ac-pick" + (use.measure === f.id ? " on" : ""),
+    attrs: `data-ac-pick="${f.id}" role="button" tabindex="0" aria-pressed="${use.measure === f.id}" title="${TITLES[f.id] ? TITLES[f.id] + ". " : ""}Show on the chart"`,
     vals: [{ html: spark(f.vals) }, { html: esc(f.id === "throughput" ? f.text.replace(" tokens/s", "/s") : f.text), cls: f.tone || "fg", w: 64 }],
   })).join("");
   return sheetSection("acp|figs", "Use", rows, { note: use.label });
@@ -201,6 +210,11 @@ export function view(ctx) {
       bindPage(root);
       chart.mount(root);
       use.mount(root);
+      root.querySelectorAll("[data-ac-pick]").forEach((el) => {
+        const pick = () => { S.ui.acMeasure = el.dataset.acPick; window.dispatchEvent(new Event("dash:render")); };
+        el.onclick = pick;
+        el.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(); } };
+      });
       bindResetChips(root);
       const more = root.querySelector("[data-ac-more]");
       root.querySelector("[data-ac-mode]").onclick = (e) => modeMenu(e.currentTarget, a);
