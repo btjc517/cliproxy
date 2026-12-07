@@ -51,7 +51,7 @@ function accountText(s, nm) {
   return `<span class="email know">${at > 0 ? `<b>${esc(e.slice(0, at))}</b><span>${esc(e.slice(at))}</span>` : `<b>${esc(e)}</b>`}</span>`;
 }
 
-function detail(s, nm, now) {
+export function detail(s, nm, now) {
   if (!s) return `<div class="shtitle">Session</div><div class="shempty">Pick a session to see its details</div>`;
   const running = isRunning(s, now);
   const first = Date.parse(s.first_seen), last = Date.parse(s.last_seen);

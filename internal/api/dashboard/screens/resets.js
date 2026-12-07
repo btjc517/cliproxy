@@ -1,12 +1,15 @@
 // Resets: the one-off limit resets each account holds, what each one clears,
-// the advice on it, a button that uses it, and the record of past uses.
+// the advice on it, a button that uses it, and the record of past uses. The
+// page is one banded list grouped by account; the automatic switch, the
+// resets worth using, the ones expiring and past uses sit in the sheet.
 import {
-  S, esc, logo, pill, table, menu, closeMenu, api, write, accounts, names, state, limits, left,
-  resetShort, resetLong, clock, isToday,
+  S, esc, menu, closeMenu, api, write, accounts, names, state, limits, left,
+  resetLong, clock, isToday,
 } from "../core.js";
 import { region } from "../paint.js";
 import { readAt } from "./common.js";
-import { resetGlyph } from "./kit.js";
+import { resetGlyph, page, bindPage, bandList, bindBands, sheetSection, sheetRow, statusIcon, providerMark, liveRead, shortName } from "./kit.js";
+import { whenShort } from "./acctbands.js";
 
 const router = () => S.data?.router || {};
 
@@ -48,14 +51,15 @@ function standing(a) {
   const fableOut = s.lanes.some((l) => !l.usable && l.key === "fable");
   if (lim.fable && !fableOut) parts.push(Math.round(left(lim.fable)) + "% of Fable left");
   if (lim.week) parts.push(Math.round(left(lim.week)) + "% of week left");
-  return parts.join(" · ") || "No reading yet";
+  return parts.join(", ") || "No reading yet";
 }
 
+// The advice as the small tag, then its reason muted on the same line.
 function adviceCell(g) {
   const adv = g.advice || {};
   const reason = esc(adv.reason || "");
-  const tag = adv.action === "use" ? pill("Use now") : pill(adv.action === "wait" ? "Wait" : "Hold", "grey");
-  return `<span class="advice" title="${reason}">${tag}<span class="clamp muted">${reason}</span></span>`;
+  const tag = adv.action === "use" ? `<span class="ktag rt-use">Use now</span>` : `<span class="ktag">${adv.action === "wait" ? "Wait" : "Hold"}</span>`;
+  return `<span class="rt-adv" title="${reason}">${tag}<span class="rt-why">${reason}</span></span>`;
 }
 
 // Asks before using a reset: it works once and cannot be undone.
@@ -81,55 +85,69 @@ function confirmUse(anchor, a, g) {
   }], { width: 340 });
 }
 
-// One row per unused reset: what it is and clears, the button, the advice and
-// when it expires. The button sits second so a phone shows it without
-// scrolling the table sideways.
-const COLS = [{ label: "", w: 16, cls: "ic" }, { label: "Reset", w: 310, cls: "rname" }, { label: "", w: 96 }, { label: "Advice", cls: "adv" }, { label: "Expires", w: 110 }];
+// One row per unused reset: what it is and what it clears, the advice, when it
+// expires, and the button that opens the confirmation. A reset that ends
+// within a week has its date in amber.
+const SOON = 7 * 864e5;
+const COLS = [{ label: "Advice", w: 340 }, { label: "Expires", w: 80 }, { label: "", w: 76, r: true }];
 
-function resetRow(a, g, i) {
-  const use = g.advice?.action === "use";
+function resetRow(a, g, i, now) {
   const button = g.usable_now
-    ? `<button class="btn ${use ? "primary" : "outline"} usebtn" data-reset-use="${i}">Use reset</button>`
-    : `<span class="muted nowrap" title="${esc(g.advice?.reason || "")}">Not usable now</span>`;
+    ? `<button class="kbtn ${g.advice?.action === "use" ? "rt-use" : ""}" data-reset-use="${i}" aria-label="Use the ${esc(named(g))} on ${esc(a.email)}">Use reset</button>`
+    : `<span class="kdim" title="${esc(g.advice?.reason || "")}">Not usable now</span>`;
+  const ends = Date.parse(g.ends_at || "") || 0;
+  const more = g.total > 1 ? `, ${g.left} of ${g.total} left` : "";
   return {
+    icon: `<span class="si">${resetGlyph(14)}</span>`,
+    name: `<span class="t" title="${esc(g.label || "")}">${esc(title(g))}</span><span class="rt-sub">${esc(clearsShort(g) + more)}</span>`,
     cells: [
-      "",
-      `<span class="clamp" title="${esc(g.label || "")}"><b class="strong">${esc(title(g))}</b><span class="muted"> · ${esc(clearsShort(g))}${g.total > 1 ? ` · ${g.left} of ${g.total} left` : ""}</span></span>`,
-      button,
       adviceCell(g),
-      g.ends_at ? `<span class="nowrap" title="${esc(resetLong(g.ends_at))}">${esc(resetShort(g.ends_at))}</span>` : `<span class="muted">No expiry</span>`,
+      ends ? `<span class="${ends - now < SOON ? "amber" : ""}" title="${esc(resetLong(ends))}">${esc(whenShort(ends, now))}</span>` : `<span class="kdim">No expiry</span>`,
+      button,
     ],
   };
 }
 
-// The unused resets of the given accounts, grouped by account. opts.flat: one
-// account, so no group rows. Returns {html, count, mount}.
+// The account's standing beside its band's name: a link to the account.
+// bandList has no slot for it, so it goes in right after the band's fold
+// button.
+function withStanding(html, notes) {
+  for (const [key, extra] of notes) {
+    const at = html.indexOf(`data-group="${esc(key)}"`);
+    const end = at < 0 ? -1 : html.indexOf("</button>", at);
+    if (end < 0) continue;
+    html = html.slice(0, end + 9) + extra + html.slice(end + 9);
+  }
+  return html;
+}
+
+// The unused resets of the given accounts as one banded list, a band per
+// account. opts.flat: one band for them all, for a page about one account.
+// opts.id: the list's name, for its folded groups. Returns {html, count, mount}.
 export function resetTable(accts, opts = {}) {
+  const now = Date.now();
   const list = [];
-  const rows = [];
+  const groups = [];
+  const notes = new Map();
   // Accounts with a reset worth using now come first.
   const worth = (a) => (unused(a).some((g) => g.advice?.action === "use") ? 0 : 1);
   for (const a of [...accts].sort((x, y) => worth(x) - worth(y))) {
     const mine = unused(a).sort((x, y) => (y.advice?.action === "use") - (x.advice?.action === "use"));
     if (!mine.length) continue;
-    if (!opts.flat) {
-      rows.push({
-        group: true,
-        html: `<div class="c ic" style="width:16px;flex:0 0 16px">${logo(a.provider)}</div><div class="c g"><a class="ui strong clamp" href="#/accounts/${encodeURIComponent(a.id)}">${esc(a.email)}</a><span class="muted clamp">${esc(standing(a))}</span></div>`,
-      });
-    }
-    for (const g of mine) {
-      rows.push(resetRow(a, g, list.length));
-      list.push({ a, g });
-    }
+    const rows = mine.map((g) => { list.push({ a, g }); return resetRow(a, g, list.length - 1, now); });
+    groups.push({ key: a.id, mark: providerMark(a.provider), name: a.email, count: String(mine.length), rows });
+    notes.set(a.id, `<a class="rt-stand" href="#/accounts/${encodeURIComponent(a.id)}" title="Open ${esc(a.email)}">${esc(standing(a))}</a>`);
   }
+  const id = opts.id || (opts.flat ? "rsone" : "rs");
+  const shown = opts.flat && groups.length ? [{ key: "all", mark: `<span class="si">${resetGlyph(14)}</span>`, name: "Resets to use", count: String(list.length), rows: groups.flatMap((g) => g.rows) }] : groups;
   return {
-    html: list.length ? table(COLS, rows) : "",
+    html: list.length ? withStanding(bandList({ id, cols: COLS, groups: shown }), opts.flat ? new Map() : notes) : "",
     count: list.length,
     mount(root) {
+      bindBands(root);
       root.querySelectorAll("[data-reset-use]").forEach((b) => {
         const { a, g } = list[Number(b.dataset.resetUse)];
-        b.onclick = (e) => { e.preventDefault(); confirmUse(b, a, g); };
+        b.onclick = (e) => { e.preventDefault(); e.stopPropagation(); confirmUse(b, a, g); };
       });
     },
   };
@@ -137,33 +155,24 @@ export function resetTable(accts, opts = {}) {
 
 // The accounts with no reset to use, one line each, so every account is
 // accounted for.
-function noneLeft(accts) {
-  const rows = accts.filter((a) => !unused(a).length).map((a) => {
+export function noneLeft(accts) {
+  return accts.filter((a) => !unused(a).length).map((a) => {
     const all = grants(a);
     const read = router().accounts?.[a.id]?.resets_observed_at;
     const why = all.length ? `${all.length} used` : read ? "None granted" : state(a).code === "sign_in" ? "Not read: sign in again" : "Not read yet";
-    return { cls: "dim", cells: [logo(a.provider), `<a class="clamp" href="#/accounts/${encodeURIComponent(a.id)}">${esc(a.email)}</a>`, `<span class="muted">${esc(why)}</span>`] };
+    return { a, why };
   });
-  if (!rows.length) return "";
-  return `<div class="subhead">No reset to use</div>${table([{ label: "", w: 16, cls: "ic" }, { label: "Account", w: 280 }, { label: "Resets" }], rows, { noHead: true })}`;
 }
 
 // The record of uses, newest first.
-function resetEvents() {
-  const events = router().reset_events || [];
-  if (!events.length) return "";
-  const nm = names();
-  const cols = [{ label: "When", w: 110 }, { label: "Account", w: 240 }, { label: "Outcome" }, { label: "By", w: 90 }, { label: "Reset", w: 260 }];
-  const rows = events.slice(0, 10).map((e) => ({
-    cells: [
-      esc(isToday(e.at) ? clock(e.at) : resetShort(e.at)),
-      `<span class="clamp">${esc(nm[e.auth_id] || e.account || e.auth_id)}</span>`,
-      `<span class="clamp ${e.result === "reset" ? "" : "muted"}" title="${esc(e.text || "")}">${esc(e.text || e.result)}</span>`,
-      e.by === "auto" ? "Automatic" : "You",
-      `<span class="clamp muted">${esc(e.label || e.grant_id)}</span>`,
-    ],
-  }));
-  return `<div class="sec last"><div class="sech tall"><div class="t"><b>Recent uses</b></div></div>${table(cols, rows)}</div>`;
+export function resetEvents() {
+  return (router().reset_events || []).slice(0, 10);
+}
+
+// The unused resets ending within a week, soonest first.
+export function expiringSoon(accts, now = Date.now()) {
+  return accts.flatMap((a) => unused(a).map((g) => ({ a, g, t: Date.parse(g.ends_at || "") || 0 })))
+    .filter((x) => x.t > now && x.t - now < SOON).sort((x, y) => x.t - y.t);
 }
 
 // An account's unused resets on any row of the dashboard: the Resets icon as
@@ -230,31 +239,70 @@ export function suggestionBanner() {
 
 // The Resets page.
 export function view() {
+  const now = Date.now();
   const accts = accounts();
+  const nm = names();
   const tbl = resetTable(accts);
   const auto = resetMode() === "auto";
-  const use = suggestions().length;
-  const headline = tbl.count
-    ? `${tbl.count} ${tbl.count === 1 ? "reset" : "resets"} ready to use`
-    : "No resets to use right now";
-  const sub = tbl.count
-    ? (use ? `${use} worth using now. ` : "None needs using right now. ") + "A reset clears an account's limit before it resets by itself. Each works once."
-    : "A reset clears an account's limit before it resets by itself. The providers grant them from time to time, and new ones show here within 20 minutes.";
+  const holders = accts.filter((a) => unused(a).length).length;
+  const ICON = `<span class="si">${resetGlyph(14)}</span>`;
 
-  const html = `
-    <div class="bar titled"><span class="title">Resets</span><div class="end">${region("rs|read", esc(readAt("Live, read")), "span", `class="muted nowrap"`)}</div></div>
-    <div class="body">
-      ${region("rs|lead", `<div class="resetlead"><div class="bignum"><span class="v">${esc(headline)}</span></div><div class="muted">${esc(sub)}</div></div>`, "div", `style="display:contents"`)}
-      <div class="setgrp tight">
-        <div class="setrow"><div class="k"><b>Use resets automatically</b><span>Experimental. Uses a reset by itself when the advice is Use now, at most one per provider every 30 minutes.</span></div><div class="v"><button class="toggle ${auto ? "on" : ""}" data-reset-auto role="switch" aria-checked="${auto}" aria-label="Use resets automatically"></button></div></div>
-      </div>
-      ${region("rs|list", `${tbl.html}${noneLeft(accts)}`, "div", `class="sec"`)}
-      ${region("rs|events", resetEvents(), "div", `style="display:contents"`)}
-    </div>`;
+  const main = region("rs|list", tbl.html || bandList({ id: "rs", cols: COLS, groups: [], empty: "No resets to use right now. New ones show here within 20 minutes of a provider granting them." }), "section", `class="pgsec"`);
+
+  const autoRow = sheetRow({
+    name: "Use resets automatically",
+    vals: [{ html: `<button class="rt-sw ${auto ? "on" : ""}" data-reset-auto role="switch" aria-checked="${auto}" aria-label="Use resets automatically"></button>` }],
+    attrs: `title="Experimental. Uses a reset by itself when the advice is Use now, at most one per provider every 30 minutes."`,
+  });
+
+  const sugg = suggestions();
+  const suggRows = sugg.map((s, i) => {
+    const g = grants(s.a).find((x) => x.id === s.grant?.id) || {};
+    const act = g.usable_now ? { html: `<button class="kbtn" data-reset-sugg="${i}" aria-label="Use the ${esc(named(g))} on ${esc(s.a.email)}">Use</button>` } : { html: "Not usable now" };
+    return sheetRow({ icon: ICON, name: `${esc(title(g))}<span class="kdim"> on ${esc(shortName(s.a.email))}</span>`, vals: [act], attrs: `title="${esc(s.advice?.reason || "")}"` });
+  }).join("") || `<div class="shempty">None needs using now</div>`;
+
+  const soon = expiringSoon(accts, now);
+  const soonRows = soon.map(({ a, g, t }) => sheetRow({
+    icon: ICON, name: `${esc(title(g))}<span class="kdim"> on ${esc(shortName(a.email))}</span>`,
+    vals: [{ html: esc(whenShort(t, now)), cls: "amber" }], attrs: `title="${esc(`${title(g)} on ${a.email}, expires ${resetLong(t)}`)}"`,
+  })).join("") || `<div class="shempty">None in the next 7 days</div>`;
+
+  const countLine = `<div class="shempty" title="A reset clears an account's limit before it resets by itself. The providers grant them from time to time, and new ones show here within 20 minutes.">${tbl.count ? `${tbl.count} ${tbl.count === 1 ? "reset" : "resets"} on ${holders} ${holders === 1 ? "account" : "accounts"}, each works once` : "No resets to use right now"}</div>`;
+
+  const events = resetEvents();
+  const eventRows = events.map((e) => sheetRow({
+    icon: statusIcon(e.result === "reset" ? "ended" : "alert"),
+    name: `${esc(shortName(nm[e.auth_id] || e.account || e.auth_id))}<span class="kdim"> ${esc(e.text || e.result)}</span>`,
+    vals: [{ html: esc(isToday(e.at) ? clock(e.at) : whenShort(Date.parse(e.at), now)) }],
+    attrs: `title="${esc(`${e.label || e.grant_id}. ${e.text || e.result}. By ${e.by === "auto" ? "the system" : "you"}.`)}"`,
+  })).join("");
+
+  const none = noneLeft(accts);
+  const noneRows = none.map(({ a, why }) => sheetRow({ icon: providerMark(a.provider), name: esc(shortName(a.email)), href: "#/accounts/" + encodeURIComponent(a.id), cls: "dimrow", vals: [{ html: esc(why) }], attrs: `title="${esc(a.email)}"` })).join("");
+
+  const sheet = sheetSection("rs|auto", "Automatic", autoRow)
+    + sheetSection("rs|use", "Worth using now", suggRows, { count: sugg.length || "" })
+    + sheetSection("rs|soon", "Expiring soon", soonRows, { count: soon.length || "" })
+    + sheetSection("rs|count", "Ready to use", countLine)
+    + (eventRows ? sheetSection("rs|events", "Recent uses", eventRows) : "")
+    + (noneRows ? sheetSection("rs|none", "No reset to use", noneRows, { count: none.length }) : "");
+
+  const html = page({
+    title: "Resets",
+    end: region("rs|read", liveRead(readAt("Live, read")), "div", `style="display:contents"`),
+    main, sheet, cls: "rspage",
+  });
   return {
     html,
     mount(root) {
+      bindPage(root);
       tbl.mount(root);
+      root.querySelectorAll("[data-reset-sugg]").forEach((b) => {
+        const s = sugg[Number(b.dataset.resetSugg)];
+        const g = s && grants(s.a).find((x) => x.id === s.grant?.id);
+        if (g) b.onclick = (e) => { e.preventDefault(); confirmUse(b, s.a, g); };
+      });
       root.querySelector("[data-reset-auto]").onclick = () => write(() => api("/config/routing/resets/mode", { method: "PUT", body: JSON.stringify(auto ? "off" : "auto") }), auto ? "Resets are no longer used automatically" : "Resets are now used automatically");
     },
   };

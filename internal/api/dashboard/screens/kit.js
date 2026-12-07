@@ -207,11 +207,15 @@ export function mainPlotWidth() {
 const TOGGLE = `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path class="cell" d="M12.1 3.55H9.75V12.45H12.1A1.85 1.85 0 0 0 13.95 10.6V5.4A1.85 1.85 0 0 0 12.1 3.55Z" fill="currentColor"/><path d="M3.75 2.75H12.25A2.5 2.5 0 0 1 14.75 5.25V10.75A2.5 2.5 0 0 1 12.25 13.25H3.75A2.5 2.5 0 0 1 1.25 10.75V5.25A2.5 2.5 0 0 1 3.75 2.75Z" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/><path d="M9.75 2.75V13.25" stroke="currentColor" stroke-width="1.1"/></svg>`;
 
 // A page: its header row, its main column and its sheet.
-//   title  the page's name; end: html at the header's right
+//   title  the page's name; titleHtml: html in its place, for a breadcrumb
+//   end    html at the header's right
 //   main   html of the main column; sheet: html of the sheet's sections
-export function page({ title, end = "", main, sheet, cls = "" }) {
+export function page({ title, titleHtml = "", end = "", main, sheet = "", cls = "" }) {
   const open = sheetOpen();
-  return `<div class="bar titled pgbar"><span class="title">${esc(title)}</span><div class="end">${end}</div></div>
+  const bar = `<div class="bar titled pgbar"><span class="title">${titleHtml || esc(title)}</span><div class="end">${end}</div></div>`;
+  // A page with nothing secondary to show has no sheet and no toggle.
+  if (!sheet) return `${bar}<div class="body pg nosheet ${cls}"><div class="pgmain">${main}</div></div>`;
+  return `${bar}
     <div class="body pg ${cls}">
       <div class="pgmain">${main}</div>
       <aside class="sheetwrap" aria-label="Details"><div class="sheet">${sheet}</div></aside>

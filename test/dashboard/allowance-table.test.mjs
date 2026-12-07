@@ -27,7 +27,7 @@ const render = (cols = columns) => tableHtml({ columns: cols }, panelContext({ k
   window: { start: now - HOUR, end: now + 3 * HOUR }, range: null }, accountScope()));
 const order = html => [...html.matchAll(/data-row-acct="([^"]+)"/g)].map(m => m[1]);
 function row(html, id) {
-  const content = html.split(`data-row-acct="${id}">`)[1].split('<div class="tr ')[0];
+  const content = html.split(`data-row-acct="${id}">`)[1].split('<div class="brow ')[0];
   return content.replace(/<[^>]*>/g, ' ');
 }
 test('allowance defaults include five-hour left and reset columns and they survive saving', () => {

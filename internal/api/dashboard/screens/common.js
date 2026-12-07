@@ -10,8 +10,10 @@ export function readAt(prefix = "Read") {
   return S.readAt ? `${prefix} ${clock(S.readAt)}` : "";
 }
 
-// Never grey: grey means muted or off here, so a grey account looks switched off.
-export const ACCOUNT_COLORS = ["var(--chart-1)", "var(--chart-p90)", "var(--chart-p50)", "var(--chart-p99)", "var(--chart-5)", "#6E9EEF"];
+// Never grey: grey means muted or off here, so a grey account looks switched
+// off. Six hues set for each theme (app.css), so every line reads on
+// a dark and a light page; the chart blues stay as the fallback.
+export const ACCOUNT_COLORS = ["var(--acct-1, var(--chart-1))", "var(--acct-2, var(--chart-p90))", "var(--acct-3, var(--chart-p50))", "var(--acct-4, var(--chart-p99))", "var(--acct-5, var(--chart-5))", "var(--acct-6, #6E9EEF)"];
 
 // One colour per account on every screen. Accounts take the colours in a
 // fixed order (email Z to A, then provider, then id), never in the order a

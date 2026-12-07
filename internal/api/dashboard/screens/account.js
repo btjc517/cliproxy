@@ -1,177 +1,214 @@
-// Account details: limits and plan, the last 24 hours, its active sessions.
+// One account: its allowance over time, its use over time and its sessions,
+// and beside them its status, plan, limits, resets and the figures for the
+// stretch the use chart shows.
 import {
-  S, esc, icon, logo, accountById, state, limits, left, plan, planDay, planDaysAway, inDays, resetLong, clock,
-  modeMenu, planMenu, modeTitle, sessions, warnState, seg, accounts,
+  S, esc, int, logo, icon, accountById, accounts, state, limits, left, plan, planDay, planDaysAway, inDays, clock, day, isToday,
+  resetLong, modeMenu, modeTitle, sessions, sessionHref, cacheReuse,
 } from "../core.js";
-import { hasAllowance } from "./burn.js";
-import { sessionTable } from "./common.js";
-import { allowanceSeries, trajectory, accountTrajectory, outlook, rateText } from "./burn.js";
-import { timeStrip, stripTime } from "./strip.js";
-import { buildPanel, panelContext, snapGrid } from "./panels.js";
-import { DAY, timeState, bindTime, selectionLabel, backToNow, windowText } from "./timeaxis.js";
-import { region } from "../paint.js";
-import { resetTable } from "./resets.js";
+import { region, kept } from "../paint.js";
+import { readAt } from "./common.js";
+import { accountTrajectory } from "./burn.js";
+import { resetChips, bindResetChips, resetKinds, unusedResets } from "./resets.js";
+import { DAY, claimPlotWidth } from "./timeaxis.js";
+import { page, bindPage, bandList, sheetSection, sheetRow, statusIcon, accountIconKind, meter, spark, liveRead, ranFor, sessionLabel, mainPlotWidth } from "./kit.js";
+import { nowWords, sessionsOn, whenShort } from "./acctbands.js";
+import { accountChart } from "./acctchart.js";
+import { accountUse, useTime } from "./acctuse.js";
+import { sessionGroups } from "./sessions.js";
+import { isRunning } from "./overview.js";
+import { moreMenu, canSignInAgain, signInAgain } from "./accounts.js";
 
-// One account as an account scope. Its performance scope is keyed by its id,
-// so prov names the account and its percentiles stay exact.
-const oneScope = (a) => ({ all: accounts(), shown: [a], ids: [a.id], prov: a.id, some: false });
-
-const allowanceTime = (id) => timeState("acAllowance:" + id, { defaultWindow: (now) => ({ start: now - 3.5 * DAY, end: now + 3.5 * DAY }), future: true });
-
-// The windows an Account page loads: its strip's.
+// The windows an Account page loads: its use chart's. The sheet's first
+// token figure is a median for that window.
 export function wants(params) {
-  const w = stripTime("acStrip:" + params[0]).window;
-  // The strip's first-token figure is a median for its window.
+  const w = useTime(params[0]).window;
   return { usage: w, perf: w, percentiles: true };
 }
 
-// "12% a day · Lasts to reset", or the warning when it runs out first.
-function burnLine(tr) {
-  if (!tr) return "";
-  const rate = rateText(tr);
-  return `<div class="sub">${rate ? esc(rate) + `<span class="dot">·</span>` : ""}${outlook(tr, { short: true })}</div>`;
-}
+const EARLIER_SHOWN = 15;
+const CHEVRON = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>`;
+const noReading = (s) => ["off", "no_plan", "sign_in", "refused", "error"].includes(s.code);
 
-// One limit: how much is left, when it resets and where it is heading.
-// out: the proxy counts this limit as used up, with when it is back; that
-// can be a little before the reading reaches zero.
-function limitBlock(title, item, out, tr) {
-  if (tr?.blockedByWeek) {
-    return `<div class="lim"><span class="muted">${title}</span><div class="bignum"><span class="v">Unavailable</span></div><div class="bar6"></div><div class="sub">Weekly limit used up</div></div>`;
-  }
-  if (!item) {
-    return `<div class="lim"><span class="muted">${title}</span><div class="bignum"><span class="v muted">–</span></div><div class="bar6"></div><div class="sub">No reading yet</div></div>`;
-  }
-  if (item.notStarted) {
-    return `<div class="lim"><span class="muted">${title}</span><div class="bignum"><span class="v">100%</span><span class="u">left</span></div><div class="bar6"><i style="width:100%"></i></div><div class="sub">Starts at the next request</div></div>`;
-  }
-  const usedUp = !!out || left(item) <= 0;
-  const p = left(item);
-  const reset = (out && out.until) || item.reset;
-  return `<div class="lim"><span class="muted">${title}</span>
-    <div class="bignum"><span class="v">${usedUp ? "Used up" : Math.round(p) + "%"}</span>${usedUp ? "" : `<span class="u">left</span>`}</div>
-    <div class="bar6"><i style="width:${Math.round(p)}%"></i></div>
-    <div class="sub">${reset ? icon("reset", 14) + esc(resetLong(reset)) : "&nbsp;"}</div>${usedUp ? "" : burnLine(tr)}</div>`;
-}
-
-// The proxy counts this limit as used up until its reset. Each limit says so
-// for itself, so a spent 5-hour window is never drawn as a spent week.
-const spentOut = (item) => (item?.spent ? { until: item.reset } : null);
-
-// The account's limits, only the ones it has: the week, its Fable allowance,
-// a 5-hour window, anything else the provider reports.
-function limitBlocks(a) {
-  const lim = limits(a);
-  return [
-    limitBlock("Week", lim.week, spentOut(lim.week), trajectory(allowanceSeries(a.id, true))),
-    lim.fable ? limitBlock("Fable", lim.fable, spentOut(lim.fable), trajectory(allowanceSeries(a.id, "fable"))) : "",
-    lim.short ? limitBlock("5 hours", lim.short, spentOut(lim.short), accountTrajectory(a.id, false)) : "",
-    ...lim.extra.map((m) => limitBlock(esc(m.title), m, spentOut(m), null)),
-  ].join("");
-}
-
-// What stops the account, or the kind of work it is out of, in one line.
-function stateBanner(a) {
+// What stops the account, or the kind of work it is out of, in a sentence.
+// Empty when the status row says it all.
+export function stateNote(a) {
   const s = state(a);
-  if (s.code === "sign_in" || s.code === "refused" || s.code === "error" || s.code === "unavailable") {
+  if (["sign_in", "refused", "error", "unavailable"].includes(s.code)) {
     const tail = s.code === "refused" ? " Skipped for new sessions until it answers again." : "";
-    return `<div class="banner">${esc(s.text)}${s.detail && s.detail !== s.text ? ": " + esc(s.detail) : ""}.${tail}</div>`;
+    return `${s.text}${s.detail && s.detail !== s.text ? ": " + s.detail : ""}.${tail}`;
   }
-  if (s.code === "no_plan") return `<div class="banner hint"><span>${esc(s.text)}. No sessions go here. It is used again once the provider reports the plan as active, which is checked every hour.</span></div>`;
+  if (s.code === "no_plan") return "No sessions go here. It is used again once the provider reports the plan as active, which is checked every hour.";
   if (s.code === "used_up" || s.code === "resting") {
-    // A limit block already says which limit is out. Say it here only when
-    // the hold comes from the provider with no limit reading to show for it.
+    // A limit row already says which limit is out. Say it here only when the
+    // hold comes from the provider with no limit reading to show for it.
     const lim = limits(a);
     if ([lim.week, lim.fable, lim.short, ...lim.extra].some((m) => m?.spent)) return "";
-    return `<div class="banner hint"><span>${esc(s.text)}${s.until ? ", back " + esc(resetLong(s.until)) : ""}. No new sessions go here until then.</span></div>`;
+    return `${s.until ? "Back " + resetLong(s.until) + ". " : ""}No new sessions go here until then.`;
   }
   if (s.code !== "ready" && s.code !== "reserve") return "";
   const out = s.lanes.filter((l) => !l.usable);
   const rest = s.lanes.filter((l) => l.usable).map((l) => l.title.toLowerCase());
   if (!out.length || !rest.length) return "";
-  return `<div class="banner hint"><span>${esc(out.map((l) => l.reason).join(", "))}${out[0].until ? ", back " + esc(resetLong(out[0].until)) : ""}. Still serves ${esc(rest.join(" and "))}.</span></div>`;
+  return `${out.map((l) => l.reason).join(", ")}${out[0].until ? ", back " + resetLong(out[0].until) : ""}. Still serves ${rest.join(" and ")}.`;
 }
 
-function planBlock(a) {
-  const p = plan(a);
-  let main, sub;
-  if (p.ends) {
-    main = `<span class="v">${esc(planDay(p.ends))}</span><span class="u">ends</span>`;
-    sub = warnState(inDays(planDaysAway(p.ends)) + ", no renewal", "sm");
-  } else if (p.renews) {
-    main = `<span class="v">${esc(planDay(p.renews))}</span><span class="u">renews</span>`;
-    sub = esc(inDays(planDaysAway(p.renews)) + (p.nextBill ? " at " + clock(p.nextBill) : "")) + (p.source === "token" ? " · from sign-in" : p.source === "plan_start" ? " · from plan start" : "");
-  } else {
-    main = `<span class="v muted">–</span>`;
-    sub = `<button class="linkbtn" data-plan>Set renewal date</button>`;
-  }
-  return `<div class="lim fixed"><span class="muted">Plan${p.type ? " · " + esc(p.type) : ""}</span><div class="bignum">${main}</div><div class="spacer6"></div><div class="sub">${sub}</div></div>`;
+// ---------- sheet ----------
+
+const muted = (t) => `<span class="muted">${esc(t)}</span>`;
+
+function statusSection(a) {
+  const s = state(a);
+  const n = sessionsOn(a);
+  const kind = accountIconKind(a, n > 0 && s.usable);
+  const words = nowWords(a, s);
+  const alert = kind === "alert";
+  const val = canSignInAgain(a)
+    ? { html: `<button class="kbtn" data-ac-reauth>Sign in again</button>` }
+    : { html: n && s.usable ? esc(n === 1 ? "1 session" : n + " sessions") : s.until && !s.usable ? "back " + esc(whenShort(s.until)) : "" };
+  const note = stateNote(a);
+  return sheetSection("acp|status", "Status", sheetRow({ icon: statusIcon(kind, words), name: esc(words), cls: alert ? "amber" : "", vals: [val] })
+    + sheetRow({ name: muted("Mode"), vals: [{ html: esc(modeTitle(a.mode)), cls: "fg" }] })
+    + (note ? `<p class="ac-note">${esc(note)}</p>` : ""));
 }
+
+function planSection(a) {
+  const p = plan(a);
+  const rows = p.type ? [sheetRow({ name: muted("Plan"), vals: [{ html: esc(p.type), cls: "fg" }] })] : [];
+  if (p.ended || state(a).code === "no_plan") rows.push(sheetRow({ name: muted("Renews"), vals: [{ html: "Cancelled" }] }));
+  else if (p.ends) rows.push(sheetRow({ name: muted("Ends"), vals: [{ html: esc(inDays(planDaysAway(p.ends))) + ", no renewal" }, { html: esc(planDay(p.ends)), cls: "amber" }] }));
+  else if (p.renews) {
+    const from = p.source === "token" ? "From the sign-in token" : p.source === "plan_start" ? "Worked out from when the plan started" : "Set by hand";
+    rows.push(sheetRow({ name: muted("Renews"), attrs: `title="${esc(from)}"`, vals: [{ html: esc(inDays(planDaysAway(p.renews)) + (p.nextBill ? " at " + clock(p.nextBill) : "")) }, { html: esc(planDay(p.renews)), cls: "fg" }] }));
+  } else rows.push(sheetRow({ name: muted("Renews"), vals: [{ html: `<button class="kbtn" data-ac-plan>Set date</button>` }] }));
+  return sheetSection("acp|plan", "Plan", rows.join(""));
+}
+
+function limitsSection(a, now) {
+  const s = state(a);
+  const lim = limits(a);
+  const list = [["Week", lim.week, "week"], ["Fable", lim.fable, "fable"], ["5 hours", lim.short, "5h"], ...lim.extra.map((m) => [m.title || m.name, m, ""])].filter(([, item]) => item);
+  const rows = list.map(([label, item, kind]) => {
+    const tr = kind ? accountTrajectory(a.id, kind, now) : null;
+    let bar = `<span class="kdim">–</span>`;
+    if (!noReading(s)) {
+      const v = item.notStarted ? 100 : left(item);
+      bar = meter(v, { tone: item.spent || v <= 0 ? "amber spent" : tr?.runsOut && tr.runsOut - now < 2 * DAY ? "amber" : "" });
+    }
+    const reset = item.reset && !noReading(s) ? "refills " + whenShort(item.reset, now) : "";
+    return sheetRow({ name: muted(label), vals: [{ html: esc(reset), w: 96 }, { html: bar }] });
+  }).join("");
+  return sheetSection("acp|limits", "Limits", rows || `<div class="shempty">No reading yet</div>`);
+}
+
+// One row per kind of unused reset, with when its soonest one expires.
+export function resetRows(a, now = Date.now()) {
+  const mine = unusedResets(a);
+  return resetKinds(a).map((k) => {
+    const ends = mine.filter((g) => (g.title || "Usage reset") === k.name).map((g) => Date.parse(g.ends_at || "") || 0).filter(Boolean).sort((x, y) => x - y)[0] || 0;
+    return { name: k.n > 1 ? `${k.n} ${k.name}s` : k.name, n: k.n, use: k.use, ends, soon: ends && ends - now < 7 * DAY };
+  });
+}
+
+function resetsSection(a, now) {
+  const rows = resetRows(a, now);
+  const body = rows.map((r) => sheetRow({
+    icon: statusIcon("refill"), name: esc(r.name) + (r.use ? ` <span class="kdim">worth using now</span>` : ""),
+    vals: [{ html: r.ends ? "until " + esc(whenShort(r.ends, now)) : "no expiry", cls: r.soon ? "amber" : "" }],
+  })).join("");
+  const total = rows.reduce((t, r) => t + r.n, 0);
+  const tail = sheetRow({ name: `<a class="ac-link" href="#/resets">All resets</a>`, vals: rows.length ? [{ html: resetChips(a) }] : [] });
+  return sheetSection("acp|resets", "Resets to use", (body || `<div class="shempty">No resets to use</div>`) + tail, { count: total || "" });
+}
+
+function figuresSection(use) {
+  const TITLES = { ttft: "Median time to the first token", throughput: "Median output tokens a second", failure: "Requests that failed" };
+  const rows = use.figures.map((f) => sheetRow({
+    name: muted(f.id === "ttft" ? "First token" : f.label),
+    attrs: TITLES[f.id] ? `title="${TITLES[f.id]}"` : "",
+    vals: [{ html: spark(f.vals) }, { html: esc(f.id === "throughput" ? f.text.replace(" tokens/s", "/s") : f.text), cls: f.tone || "fg", w: 64 }],
+  })).join("");
+  return sheetSection("acp|figs", "Use", rows, { note: use.label });
+}
+
+// ---------- sessions ----------
+
+const activeText = (s, now) => {
+  const t = Date.parse(s.last_seen);
+  if (now - t < 2 * 60e3) return "Now";
+  return isToday(t) ? clock(t) : day(t).split(" ").slice(0, 2).join(" ");
+};
+
+// The account's sessions of the last seven days: running, then earlier.
+export function accountSessions(a, now = Date.now()) {
+  const mine = sessions().filter((s) => (s.auth_ids || []).includes(a.id) && now - Date.parse(s.last_seen) < 7 * DAY);
+  return sessionGroups(mine, { now, earlier: "Earlier, last 7 days" });
+}
+
+function sessionList(a, now) {
+  const groups = accountSessions(a, now);
+  const total = groups.reduce((t, g) => t + g.rows.length, 0);
+  let room = EARLIER_SHOWN;
+  const cols = [{ label: "Requests", w: 64, r: true }, { label: "Failed", w: 48, r: true }, { label: "From cache", w: 100 }, { label: "Active", w: 60, r: true }, { label: "Ran for", w: 64, r: true }];
+  const bands = groups.map((g) => {
+    const rows = g.key === "running" ? g.rows : g.rows.slice(0, Math.max(0, room));
+    if (g.key !== "running") room -= rows.length;
+    return {
+      key: g.key, name: g.name, count: String(g.rows.length), mark: statusIcon(g.key === "running" ? "running" : "ended"),
+      rows: rows.map((s) => {
+        const running = isRunning(s, now), reuse = cacheReuse(s);
+        const span = (Date.parse(s.last_seen) || 0) - (Date.parse(s.first_seen) || 0);
+        return {
+          icon: statusIcon(running ? "running" : s.failed ? "alert" : "ended", running ? "Running" : s.failed ? "Ended, with failures" : "Ended"),
+          name: `<span class="t">${esc(sessionLabel(s))}</span>${s.machine ? `<span class="sub">${esc(s.machine)}</span>` : ""}`,
+          href: sessionHref(s),
+          cells: [`<span class="kfg">${int(s.requests)}</span>`, s.failed ? `<span class="amber">${int(s.failed)}</span>` : "", reuse == null ? `<span class="kdim">New</span>` : meter(reuse), esc(activeText(s, now)), `<span class="kdim">${esc(ranFor(span))}</span>`],
+        };
+      }),
+    };
+  });
+  const shown = bands.reduce((t, g) => t + g.rows.length, 0);
+  const foot = shown < total ? `<div class="lfoot"><span>${shown} of ${total} shown</span></div>` : "";
+  return bandList({ id: "acs", cols, groups: bands, empty: "No sessions on this account in the last 7 days." }) + foot;
+}
+
+// ---------- page ----------
 
 export function view(ctx) {
   const id = ctx.params[0];
   const a = accountById(id);
+  const crumb = (here) => `<span class="ac-crumb"><a href="#/accounts">Accounts</a>${CHEVRON}<span class="ac-here">${here}</span></span>`;
   if (!a) {
-    return { html: `<div class="bar"><div class="crumbs"><a href="#/accounts">Accounts</a>${icon("chevronRight", 14)}<span class="here">Not found</span></div></div><div class="body"><div class="empty">This account is not signed in on the proxy.</div></div>` };
+    return { html: page({ titleHtml: crumb("Not found"), main: `<div class="bempty">This account is not signed in on the proxy.</div>` }), mount: bindPage };
   }
-  const sc = oneScope(a);
-  const strip = timeStrip({ key: "acStrip:" + a.id, sc });
-  // The chart's allowances are the ones this account has.
-  const wins = [{ id: "week", label: "Week" }, ...(limits(a).fable && hasAllowance("fable") ? [{ id: "fable", label: "Fable" }] : []), ...(limits(a).short ? [{ id: "5h", label: "5 hours" }] : [])];
-  const win = wins.some((w) => w.id === S.ui.acWindow) ? S.ui.acWindow : "week";
-  const ats = allowanceTime(a.id);
-  const actx = panelContext(ats, sc, { forecast: true });
-  const allowance = buildPanel("allowance", { window: win }, { ...actx, labels: true });
-  const aend = ats.range ? selectionLabel(ats.range, "data-ac-clear") : ats.moved ? backToNow("data-ac-home") : `<span class="muted">${esc(windowText(ats.window))}</span>`;
-  const mine = sessions().filter((s) => (s.auth_ids || []).includes(a.id));
-  const active = mine.filter((s) => Date.now() - Date.parse(s.last_seen) < 10 * 60e3);
-  const resets = resetTable([a], { flat: true });
-  const stateLine = stateBanner(a);
+  const now = Date.now();
+  claimPlotWidth(mainPlotWidth());
+  const chart = accountChart(a);
+  const use = accountUse(a, accounts());
 
-  const html = `
-    <div class="bar">
-      <div class="crumbs"><a href="#/accounts">Accounts</a>${icon("chevronRight", 14)}<span class="here">${logo(a.provider, "sm")}<span class="clamp">${esc(a.email)}</span></span></div>
-      <div class="end">
-        <button class="modebtn" data-mode><span class="k">Mode</span><span class="v">${esc(modeTitle(a.mode))}</span>${icon("chevronDown", 14, "var(--muted-fg)")}</button>
-        <button class="iconbtn" data-more aria-label="More">${icon("more")}</button>
-      </div>
-    </div>
-    <div class="body">
-      ${stateLine}
-      ${region("ac|limits", `${limitBlocks(a)}${planBlock(a)}`, "div", `class="limits"`)}
-      ${region("ac|resets", resets.html ? `<div class="sec"><div class="sech"><div class="t"><b>${resets.count === 1 ? "1 reset" : resets.count + " resets"} ready to use</b><span class="muted">Clears a limit before it resets by itself. Each works once.</span></div><a class="linkbtn" href="#/resets">All resets ${icon("chevronRight", 14)}</a></div>${resets.html}</div>` : "", "div", `style="display:contents"`)}
-      <div class="activity">
-        <div class="head"><div class="t"><b>Allowance left</b>${region("ac|end", aend, "div", `style="display:contents"`)}</div>${wins.length > 1 ? seg(wins, win, "data-ac-window", "bare") : ""}</div>
-        ${allowance.html}
-      </div>
-      ${strip.html}
-      ${region("ac|sessions", `
-        <div class="sech">
-          <div class="t"><b>Active sessions</b><span class="muted">Seen in the last 10 minutes</span></div>
-          <a class="linkbtn" href="#/sessions">All sessions ${icon("chevronRight", 14)}</a>
-        </div>
-        ${sessionTable(active, { withAccount: false, empty: "No sessions on this account in the last 10 minutes." })}`, "div", `class="sec last"`)}
-    </div>`;
+  const main = `${chart.html}${use.html}
+    <section class="pgsec">
+      <div class="pghead"><b>Sessions</b><span class="pgend"><a class="ac-link" href="#/sessions">All sessions</a></span></div>
+      ${region("acp|sessions", kept("acp|sessions", () => `<div class="ac-sess">${sessionList(a, now)}</div>`), "div", `style="display:contents"`)}
+    </section>`;
+  const sheet = statusSection(a) + planSection(a) + limitsSection(a, now) + resetsSection(a, now) + figuresSection(use);
+  const end = `${region("acp|read", liveRead(readAt("Live, read")), "div", `style="display:contents"`)}
+    <button class="ac-modebtn" data-ac-mode title="Change mode" aria-label="Mode: ${esc(modeTitle(a.mode))}"><span class="k">Mode</span><span>${esc(modeTitle(a.mode))}</span>${icon("chevronDown", 12, "currentColor")}</button>
+    <button class="iconbtn ac-add" data-ac-more aria-label="More" title="More">${icon("more", 16, "currentColor")}</button>`;
+  const html = page({ titleHtml: crumb(`${logo(a.provider, "sm")}<span class="clamp">${esc(a.email)}</span>`), end, main, sheet });
   return {
     html,
     mount(root) {
-      strip.mount(root);
-      resets.mount(root);
-      bindTime(root.querySelector(".activity"), {
-        key: ats.key, window: ats.window, range: ats.range, grid: snapGrid(actx), future: true,
-        defaultWindow: ats.defaultWindow, setWindow: ats.setWindow, setRange: ats.setRange,
-        selection: () => allowance.selection || "",
-        probe: (t, el, hovered) => allowance.probe(t, el, hovered),
-      });
-      const clear = root.querySelector("[data-ac-clear]");
-      if (clear) clear.onclick = () => ats.setRange(null);
-      const home = root.querySelector("[data-ac-home]");
-      if (home) home.onclick = () => ats.setWindow(ats.defaultWindow());
-      root.querySelectorAll("[data-ac-window]").forEach((b) => { b.onclick = () => { S.ui.acWindow = b.dataset.acWindow; window.dispatchEvent(new Event("dash:render")); }; });
-      root.querySelector("[data-mode]").onclick = (e) => modeMenu(e.currentTarget, a);
-      root.querySelector("[data-more]").onclick = (e) => planMenu(e.currentTarget, a);
-      const setPlan = root.querySelector("[data-plan]");
-      if (setPlan) setPlan.onclick = () => planMenu(root.querySelector("[data-more]"), a);
+      bindPage(root);
+      chart.mount(root);
+      use.mount(root);
+      bindResetChips(root);
+      const more = root.querySelector("[data-ac-more]");
+      root.querySelector("[data-ac-mode]").onclick = (e) => modeMenu(e.currentTarget, a);
+      more.onclick = () => moreMenu(more, a);
+      const setPlan = root.querySelector("[data-ac-plan]");
+      if (setPlan) setPlan.onclick = () => moreMenu(setPlan, a);
+      const reauth = root.querySelector("[data-ac-reauth]");
+      if (reauth) reauth.onclick = () => { reauth.disabled = true; signInAgain(a); };
     },
   };
 }

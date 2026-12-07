@@ -32,11 +32,16 @@ const load = (mode) => {
   };
 };
 
-// The account cells of the queue table rows in order, and which one says Next.
+// The queue's rows in order: the account each opens, its place, whether it
+// says Next, and its words with their tooltips.
 function queueRows(html) {
-  const q = html.split('Queue right now')[1].split('class="sech')[0];
-  return [...q.matchAll(/<a class="tr [^"]*" href="#\/accounts\/([^"]+)"[^>]*>(.*?)<\/a>/g)]
-    .map((m) => ({ id: decodeURIComponent(m[1]), rank: (/<div class="c[^"]*"[^>]*><span class="muted">(\d+)<\/span>/.exec(m[2]) || [])[1] || '', next: m[2].includes('>Next</span>'), text: m[2].replace(/<[^>]+>/g, ' ') }));
+  const q = html.split('Queue right now')[1].split('</section>')[0];
+  return q.split('<div class="brow ').slice(1).map((c) => ({
+    id: decodeURIComponent(/data-href="#\/accounts\/([^"]+)"/.exec(c)[1]),
+    rank: (/<span class="rt-rank">(\d*)<\/span>/.exec(c) || [])[1] || '',
+    next: c.includes('>Next</span>'),
+    text: c.replace(/<[^>]+>/g, ' '),
+  }));
 }
 
 test('live: the queue and its Next badge follow the scorer, not soonest reset', () => {
@@ -54,9 +59,9 @@ test('live: the queue and its Next badge follow the scorer, not soonest reset', 
   // The order control names the scorer and offers no strategy menu.
   assert.doesNotMatch(html, /data-strategy/);
   assert.doesNotMatch(html, /Soonest reset first/);
-  assert.match(html, /<b>Order<\/b>.*?<div class="v">Scorer<\/div>/s);
-  assert.match(html, /Queue right now<\/b><span class="muted">Scorer ranking</);
-  assert.match(html, /The queue above follows this ranking/);
+  assert.match(html, /<span class="shn">Order<\/span><span class="shv "><span class="kfg">Scorer<\/span>/);
+  assert.match(html, /Queue right now<\/b><span class="pgsub">Scorer ranking</);
+  assert.match(html, /The queue follows this ranking/);
 });
 
 test('shadow: the queue follows the live strategy, and both sections say which is which', () => {
@@ -68,17 +73,42 @@ test('shadow: the queue follows the live strategy, and both sections say which i
   const { html } = view();
   const rows = queueRows(html);
   assert.deepEqual(rows.filter((r) => r.next).map((r) => r.id), ['soon']);
-  assert.match(html, /data-strategy>Soonest reset first/);
-  assert.match(html, /Queue right now<\/b><span class="muted">Live order, soonest reset first</);
-  assert.match(html, /Scorer, shadow test/);
-  assert.match(html, /agreed with the live pick on <b class="strong">1 of 4<\/b>/);
+  assert.match(html, /data-strategy[^>]*>Soonest reset first/);
+  assert.match(html, /Queue right now<\/b><span class="pgsub">Live order, soonest reset first</);
+  assert.match(html, /What the scorer weighs, shadow test/);
+  assert.match(html, /Agreed with the live pick<\/span><span class="shv fg">1 of 4</);
+  // The scorer's own ranking is listed under the queue, by lane, never by model id.
+  assert.match(html, /If a new session started now/);
+  assert.doesNotMatch(html, /claude-opus-5-5/);
 });
 
 test('off: no scorer, no queue note, the strategy picker stays', () => {
   load('off');
   const { html } = view();
   assert.equal(queue('claude').next.id, 'soon');
-  assert.match(html, /data-strategy>Soonest reset first/);
-  assert.match(html, /Queue right now<\/b><\/div>/);
+  assert.match(html, /data-strategy[^>]*>Soonest reset first/);
+  assert.match(html, /Queue right now<\/b><span class="pgend">/);
   assert.doesNotMatch(html, /Scorer/);
+});
+
+test('resets: one band per account with its standing, and the ones expiring within a week', async () => {
+  const { resetTable, expiringSoon, view: resetsView } = await import('../../internal/api/dashboard/screens/resets.js');
+  load('off');
+  const grant = (id, days, action = 'hold') => ({ id, label: id, title: id === 'f' ? 'Fable reset' : 'Full reset', left: 1, total: 1, usable_now: true,
+    ends_at: new Date(Date.now() + days * DAY).toISOString(), clears_titles: ['week'], advice: { action, reason: action === 'use' ? 'The week is used up.' : 'Plenty left.' } });
+  S.data.router.accounts = { soon: { resets: [grant('f', 30), grant('w', 2)] }, late: { resets: [grant('x', 3, 'use')] } };
+  const t = resetTable(S.data.accounts);
+  assert.equal(t.count, 3);
+  // The account with a reset worth using now comes first, each in its own band.
+  assert.deepEqual([...t.html.matchAll(/class="band" data-group="([^"]+)"/g)].map((m) => m[1]), ['late', 'soon']);
+  assert.match(t.html, /<a class="rt-stand" href="#\/accounts\/soon"[^>]*>60% of week left<\/a>/);
+  assert.equal((t.html.match(/data-reset-use=/g) || []).length, 3);
+  // One account's page lists its resets under a single band.
+  const one = resetTable([S.data.accounts[0]], { flat: true });
+  assert.equal((one.html.match(/class="band"/g) || []).length, 1);
+  assert.doesNotMatch(one.html, /rt-stand/);
+  assert.deepEqual(expiringSoon(S.data.accounts).map((x) => x.g.id), ['w', 'x']);
+  const { html } = resetsView();
+  assert.doesNotMatch(html, /ready to use<\/span>/);
+  assert.match(html, /3 resets on 2 accounts/);
 });

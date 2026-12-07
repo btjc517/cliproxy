@@ -137,7 +137,7 @@ test('an account the provider refuses is never drawn as allowance to use', () =>
   // The Allowance table says why across its allowance columns.
   const ctx = panelContext({ key: 'state-test', window: { start: now - HOUR, end: now + 3 * HOUR }, range: null }, accountScope());
   const html = tableHtml({ columns: ['weekLeft', 'perDay', 'heading', 'nextReset'] }, ctx);
-  const row = text(html.split('data-row-acct="refused">')[1].split('<div class="tr ')[0]);
+  const row = text(html.split('data-row-acct="refused">')[1].split('<div class="brow ')[0]);
   assert.match(row, /Refused by the provider/);
   assert.doesNotMatch(row, /100%|Lasts to reset/);
 });
@@ -147,7 +147,7 @@ test('a limit an account does not have gets no column, and Fable gets one', () =
   const ctx = panelContext({ key: 'state-test', window: { start: now - HOUR, end: now + 3 * HOUR }, range: null }, accountScope());
   // The saved view still lists the 5-hour columns. No account has that limit.
   const html = tableHtml({ columns: ['weekLeft', 'shortLeft', 'shortReset', 'nextReset'] }, ctx);
-  const head = text(html.split('class="tr head"')[1].split('<div class="tr ')[0]);
+  const head = text(html.split('class="band"')[1].split('<div class="brow ')[0]);
   assert.doesNotMatch(head, /5h/);
   assert.match(head, /Week left Fable left Week resets/);
   assert.doesNotMatch(text(accountsTable(new Set(S.data.accounts.map((a) => a.id))).html), /5 hours left/);
@@ -158,7 +158,7 @@ test('a limit an account does not have gets no column, and Fable gets one', () =
   S.data.router.accounts.ready.meters.push(meter('5h', 'short', 0.2));
   S.data.allowance.ready.push({ ...series('week', 0.2), name: '5h', role: 'short', long: false, window_seconds: 18000 });
   assert.match(text(accountsTable(new Set(['ready'])).html), /5 hours left/);
-  assert.match(text(tableHtml({ columns: ['weekLeft', 'shortLeft'] }, ctx).split('class="tr head"')[1]), /5h left/);
+  assert.match(text(tableHtml({ columns: ['weekLeft', 'shortLeft'] }, ctx).split('class="band"')[1]), /5h left/);
 });
 
 test('every reset an account holds is named and usable from its row', async () => {
@@ -277,7 +277,7 @@ test('every page says which page it is', async () => {
   const overview = await import('../../internal/api/dashboard/screens/overview.js');
   const accountsScreen = await import('../../internal/api/dashboard/screens/accounts.js');
   assert.match(overview.view().html, /<div class="bar titled pgbar"><span class="title">Overview<\/span>/);
-  assert.match(accountsScreen.view({}).html, /<div class="bar titled"><span class="title">Accounts<\/span>/);
+  assert.match(accountsScreen.view({}).html, /<div class="bar titled pgbar"><span class="title">Accounts<\/span>/);
   const sessionsScreen = await import('../../internal/api/dashboard/screens/sessions.js');
   assert.match(sessionsScreen.view({}).html, /<div class="bar titled pgbar"><span class="title">Sessions<\/span>/);
 });
@@ -321,31 +321,98 @@ test('the Allowance table keeps Claude and Codex in their own groups, Claude fir
   assert.ok(codexAt > 0, 'Codex has its own heading');
   assert.deepEqual(order.slice(codexAt + 1), ['codex'], 'every Codex account sits under it, and only those');
   assert.ok(!order.slice(0, codexAt).includes('codex'));
-  assert.match(text(html.split('data-group="codex">')[1].split('<div class="tr ')[0]), /^Codex 1 of 1 working$/);
+  assert.match(text(html.split('data-group="codex">')[1].split('<div class="brow ')[0]), /^Codex 1 of 1 working Week left /);
   // A cancelled plan fills the allowance columns quietly, with no warning mark.
   S.data.router.accounts.refused.state = { code: 'no_plan', text: 'Plan cancelled', usable: false, lanes: [laneOf('fable', false, 1, { reason: 'Plan cancelled' }), laneOf('other', false, 1, { reason: 'Plan cancelled' })] };
   const again = tableHtml({ columns: ['weekLeft', 'perDay', 'heading', 'nextReset', 'resets'] }, ctx);
-  const row = again.split('data-row-acct="refused">')[1].split('<div class="tr ')[0];
+  const row = again.split('data-row-acct="refused">')[1].split('<div class="brow ')[0];
   assert.match(text(row), /Plan cancelled/);
   assert.doesNotMatch(row, /class="state/);
-  // One provider picked: no heading.
+  // One provider picked: its band alone, as the column headers.
   const solo = panelContext({ key: 'group-test-solo', window: { start: now - HOUR, end: now + 3 * HOUR }, range: null }, { ...accountScope(), ids: ['codex'], shown: accountScope().shown.filter((a) => a.id === 'codex') });
-  assert.doesNotMatch(tableHtml({ columns: ['weekLeft', 'nextReset'] }, solo), /data-group=/);
+  assert.deepEqual([...tableHtml({ columns: ['weekLeft', 'nextReset'] }, solo).matchAll(/data-group="(\w+)"/g)].map((m) => m[1]), ['codex']);
 });
 
-test('the Accounts table fits a 1440px window with every column shown', async () => {
-  // The page gives a table 1198px at 1440 (232px of sidebar and frame). A row
-  // is 48px of padding, a 16px gap between columns, the fixed columns and at
-  // least 160px for the account name. Wider than that scrolls sideways.
+test('the Accounts list fits beside the open sheet at 1440px', async () => {
+  // At 1440 with the sheet open the list gets 822px. A row is 40px of
+  // padding, a 16px gap before each column, the columns and at least 180px
+  // for the account name. Below 900px the list drops its Renews column (the
+  // sheet's Next bill section shows it), so both widths must hold.
   pool();
   const { view } = await import('../../internal/api/dashboard/screens/accounts.js');
-  const head = view({}).html.split('class="tr head"')[1].split('</div></div>')[0];
-  const widths = [...head.matchAll(/width:(\d+)px/g)].map((m) => Number(m[1]));
-  const columns = (head.match(/class="c /g) || []).length;
-  const flexible = columns - widths.length;
-  assert.equal(flexible, 1, 'only the account name stretches');
-  const needed = 48 + (columns - 1) * 16 + widths.reduce((a, b) => a + b, 0) + 160;
-  assert.ok(needed <= 1198, `the table needs ${needed}px`);
+  const html = view({}).html;
+  const band = html.split('data-bl="ac"')[1].split('class="band"')[1].split('</div></div>')[0];
+  const lanes = [...band.matchAll(/class="bc [^"]*" style="width:(\d+)px">([^<]*)/g)].map((m) => ({ w: Number(m[1]), label: m[2] }));
+  assert.deepEqual(lanes.map((l) => l.label), ['Now', 'Fable left', 'Week left', 'Resets', 'Renews', 'Mode']);
+  const need = (ls) => 40 + ls.length * 16 + ls.reduce((t, l) => t + l.w, 0) + 180;
+  assert.ok(need(lanes.filter((l) => l.label !== 'Renews')) <= 822, 'fits beside the sheet');
+  assert.ok(need(lanes) <= 900, 'fits once the Renews column is back');
+  const css = (await import('node:fs')).readFileSync(new URL('../../internal/api/dashboard/app.css', import.meta.url), 'utf8');
+  assert.match(css, /@container aclist \(max-width: 899px\) \{\s*\.ac-wrap \.band > \.bc:nth-last-child\(2\), \.ac-wrap \.brow > \.bc:nth-last-child\(2\) \{ display: none; \}/, 'Renews is the column it hides');
+});
+
+test('the Accounts list keeps every action of the old table on its rows', async () => {
+  pool();
+  S.data.accounts.find((a) => a.id === 'weekout').can_reauthenticate = true;
+  S.data.router.accounts.weekout.state = { code: 'sign_in', text: 'Sign-in blocked', usable: false, lanes: [] };
+  const { view } = await import('../../internal/api/dashboard/screens/accounts.js');
+  const html = view({}).html;
+  for (const id of ['ready', 'fableout', 'refused', 'reserve', 'codex']) {
+    assert.match(html, new RegExp(`data-mode="${id}"`), 'a mode control on ' + id);
+    assert.match(html, new RegExp(`data-more="${id}"`), 'a more menu on ' + id);
+    assert.match(html, new RegExp(`data-href="#/accounts/${id}"`), 'the row opens ' + id);
+  }
+  assert.match(html, /data-reauth="weekout"[^>]*>Sign in again</, 'the way back in sits on its row');
+  assert.match(html, /data-resets="fableout"/, 'its resets are one click away');
+  assert.match(html, /data-ac-lane="fable"[^>]*>Fable</);
+  assert.match(html, /data-ac-lane="other"[^>]*>Other models</);
+  assert.match(html, /href="#\/accounts\/add"/);
+});
+
+test('the Accounts sheet counts accounts in the words their rows use', async () => {
+  pool();
+  const { stateCounts, listed } = await import('../../internal/api/dashboard/screens/accounts.js');
+  const { nowWords } = await import('../../internal/api/dashboard/screens/acctbands.js');
+  const all = accountScope().shown;
+  const counts = stateCounts(all);
+  assert.equal(counts.reduce((t, c) => t + c.n, 0), all.length, 'every account counted once');
+  for (const a of all) assert.ok(counts.some((c) => c.text === nowWords(a)), nowWords(a));
+  assert.deepEqual(counts.slice(0, 2).map((c) => c.text), ['In use', 'Ready'], 'working first');
+  assert.equal(counts[counts.length - 1].text, 'Refused by the provider', 'what needs someone after what is held');
+  assert.deepEqual(listed(all, { query: 'RES' }).map((a) => a.id), ['reserve']);
+  assert.deepEqual(listed(all, { prov: 'codex' }).map((a) => a.id), ['codex']);
+});
+
+test('an account page tab says what is left and where it heads, as the rows do', async () => {
+  const { limitSummary } = await import('../../internal/api/dashboard/screens/acctchart.js');
+  const at = Date.parse('2026-12-07T12:00:00Z');
+  const item = (used, extra = {}) => ({ used, reset: at + 2 * DAY, ...extra });
+  assert.deepEqual(limitSummary(null, null, at), { left: null, sub: 'No reading yet', tone: '' });
+  assert.equal(limitSummary(item(30), { runsOut: 0 }, at).sub.startsWith('Refills '), true);
+  assert.equal(limitSummary(item(30), { runsOut: at + DAY }, at).tone, 'amber');
+  assert.match(limitSummary(item(30), { runsOut: at + DAY }, at).sub, /^Runs out /);
+  // The proxy says the limit is spent a little before the reading is zero.
+  const spent = limitSummary(item(99, { spent: true }), null, at);
+  assert.equal(spent.left, 1);
+  assert.match(spent.sub, /^Used up, refills /);
+  assert.equal(limitSummary(item(0, { notStarted: true }), null, at).sub, 'Starts at the next request');
+  assert.match(limitSummary(item(0), { blockedByWeek: true, weeklyReset: at + DAY }, at).sub, /^Weekly limit used up, back /);
+});
+
+test('an account page lists each kind of reset once, with its soonest expiry', async () => {
+  pool();
+  const at = Date.now();
+  S.data.router.accounts.fableout.resets = [
+    { id: 'f1', title: 'Fable reset', left: 1, total: 1, ends_at: new Date(at + 20 * DAY).toISOString() },
+    { id: 'f2', title: 'Fable reset', left: 1, total: 1, ends_at: new Date(at + 3 * DAY).toISOString() },
+    { id: 'w', title: 'Full reset', left: 1, total: 1 },
+    { id: 'gone', title: 'Full reset', left: 0, total: 1 },
+  ];
+  const { resetRows } = await import('../../internal/api/dashboard/screens/account.js');
+  const rows = resetRows(S.data.accounts.map((a) => ({ ...a, mode: 'rotation' })).find((a) => a.id === 'fableout'), at);
+  assert.deepEqual(rows.map((r) => [r.name, r.n, !!r.soon]), [['2 Fable resets', 2, true], ['Full reset', 1, false]]);
+  assert.equal(rows[0].ends, at + 3 * DAY, 'the soonest of the two');
+  assert.equal(rows[1].ends, 0, 'no expiry');
 });
 
 test('an account with a sliver of Fable left is still working', () => {
@@ -362,7 +429,7 @@ test('an account with a sliver of Fable left is still working', () => {
   assert.doesNotMatch(text(stateCell(a)), /used up/i);
   const ctx = panelContext({ key: 'sliver-test', window: { start: now - HOUR, end: now + 3 * HOUR }, range: null }, accountScope());
   const html = tableHtml({ columns: ['weekLeft', 'perDay', 'heading', 'nextReset'] }, ctx);
-  const row = text(html.split('data-row-acct="fableout">')[1].split('<div class="tr ')[0]);
+  const row = text(html.split('data-row-acct="fableout">')[1].split('<div class="brow ')[0]);
   assert.match(row, /31% 2% /);
   assert.doesNotMatch(row, /used up/i);
 });
@@ -374,7 +441,7 @@ test('an Allowance row says why its account is not counted as working', () => {
   pool();
   const ctx = panelContext({ key: 'why-test', window: { start: now - HOUR, end: now + 3 * HOUR }, range: null }, accountScope());
   const html = tableHtml({ columns: ['weekLeft', 'perDay', 'heading', 'nextReset'] }, ctx);
-  const row = (id) => text(html.split(`data-row-acct="${id}">`)[1].split('<div class="tr ')[0]);
+  const row = (id) => text(html.split(`data-row-acct="${id}">`)[1].split('<div class="brow ')[0]);
   assert.match(row('fableout'), /31% 0% .*Fable week used up · Back /);
   assert.doesNotMatch(html, /class="two"><span>/, 'one line a row: the detail is inline, not a second line');
   assert.doesNotMatch(row('fableout'), /Lasts to reset|Runs out/);

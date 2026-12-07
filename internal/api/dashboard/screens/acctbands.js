@@ -1,7 +1,7 @@
 // The accounts as a banded list, grouped by provider and in the order new
 // sessions take them: the Overview's rows and the Allowance page's rows.
 // Every cell reads the proxy's one state for the account through core.js.
-import { S, esc, email, state, limits, left, lane, laneLimit, queue, clock, day, isToday, providerTitle } from "../core.js";
+import { S, esc, email, icon, state, limits, left, lane, laneLimit, queue, clock, day, isToday, providerTitle, plan, planDay, modeTitle } from "../core.js";
 import { accountTrajectory, pctRate } from "./burn.js";
 import { resetChips, bindResetChips } from "./resets.js";
 import { bandList, statusIcon, accountIconKind, meter, providerMark, bindBands } from "./kit.js";
@@ -65,19 +65,55 @@ function pace(s, tr) {
 
 const kindOf = (a) => (lane(a.provider).key === "fable" ? "fable" : "week");
 
-// variant: "overview" (what each account is doing) or "allowance" (how much
-// each has and where it heads). selected: the account drawn on the chart.
-export function accountBands(keep, { id = "accounts", variant = "overview", selected = "" } = {}) {
+// What the account is doing now in plain words: the words its Now cell
+// shows, for a count or a sheet row that names the state without the cell.
+export function nowWords(a, s = state(a)) {
+  if (quiet(s)) return s.text || "Off";
+  if (["sign_in", "error", "refused", "unavailable"].includes(s.code)) return s.code === "refused" ? "Refused by the provider" : s.text;
+  if (s.code === "used_up") return s.text || "Used up";
+  if (s.code === "resting") return "Resting";
+  const out = s.lanes.find((l) => l.key === lane(a.provider).key && !l.usable);
+  if (out) return out.reason || "Used up";
+  return sessionsOn(a) ? "In use" : s.code === "reserve" ? "Reserve" : "Ready";
+}
+
+// When the plan bills next, or that it ends or was cancelled.
+export function renewsCell(a) {
+  const p = plan(a);
+  if (p.ended || state(a).code === "no_plan") return `<span class="kdim" title="${state(a).code === "no_plan" ? "The provider reports this subscription as cancelled" : "Cancelled at the provider, and still inside the time already paid for"}">Cancelled</span>`;
+  if (p.ends) return amber("Ends " + planDay(p.ends).split(" ").slice(1).join(" "), "Plan ends " + planDay(p.ends) + ", no renewal");
+  if (p.renews) return esc(planDay(p.renews));
+  return `<span class="kdim">–</span>`;
+}
+
+// The row's routing mode and its more menu, dim until the row is hovered.
+const actions = (a) => `<span class="ac-act"><button class="ac-mode" data-mode="${esc(a.id)}" title="Mode: ${esc(modeTitle(a.mode))}" aria-label="Mode for ${esc(a.email)}: ${esc(modeTitle(a.mode))}">${esc(modeTitle(a.mode))}${icon("chevronUpDown", 12, "currentColor")}</button><button class="ac-more" data-more="${esc(a.id)}" title="More" aria-label="More for ${esc(a.email)}">${icon("more", 16, "currentColor")}</button></span>`;
+
+// The Accounts page's orders: as new sessions take them (the default), most
+// left first, or by name.
+const ORDERS = {
+  left: (x, y) => (left(laneLimit(y)) ?? -1) - (left(laneLimit(x)) ?? -1),
+  name: (x, y) => String(x.email).localeCompare(String(y.email)),
+};
+
+// variant: "overview" (what each account is doing), "allowance" (how much
+// each has and where it heads) or "accounts" (the Accounts page: both
+// allowances, resets, renewal and mode). selected: the account drawn on the
+// chart. order: the Accounts page's order, see ORDERS.
+export function accountBands(keep, { id = "accounts", variant = "overview", selected = "", order = "" } = {}) {
   const now = Date.now();
   const groups = ["claude", "codex"].map((provider) => {
     const q = queue(provider);
     return { provider, q, list: [...q.order, ...q.rest].filter((a) => keep.has(a.id)) };
   }).filter((g) => g.list.length);
+  if (variant === "accounts" && ORDERS[order]) for (const g of groups) g.list.sort(ORDERS[order]);
   const shown = groups.flatMap((g) => g.list);
   const lims = new Map(shown.map((a) => [a.id, limits(a)]));
   const hasFable = shown.some((a) => lims.get(a.id).fable);
   const cols = variant === "overview"
     ? [{ label: "Now", w: 180 }, { label: "Left", w: 100 }, { label: "Refills", w: 96 }, { label: "Resets", w: 76, r: true }]
+    : variant === "accounts"
+    ? [{ label: "Now", w: 150 }, ...(hasFable ? [{ label: "Fable left", w: 100 }] : []), { label: "Week left", w: 100 }, { label: "Resets", w: 44, r: true }, { label: "Renews", w: 80 }, { label: "Mode", w: 104 }]
     : [...(hasFable ? [{ label: "Fable left", w: 100 }] : []), { label: "Week left", w: 100 }, { label: "Per day", w: 56, r: true }, { label: "At this pace", w: 170 }, { label: "Refills", w: 96 }];
   const out = groups.map((g) => {
     const l = lane(g.provider);
@@ -95,6 +131,15 @@ export function accountBands(keep, { id = "accounts", variant = "overview", sele
         const item = laneLimit(a), tr = accountTrajectory(a.id, kindOf(a), now);
         return { ...base, attrs: `data-href="#/accounts/${encodeURIComponent(a.id)}" data-row-acct="${esc(a.id)}"`, cells: [nowText(a, s, tr), leftMeter(a, s, item, tr), refills(s, item), resetChips(a)] };
       }
+      if (variant === "accounts") {
+        const tr = accountTrajectory(a.id, kindOf(a), now);
+        const ftr = lim.fable ? accountTrajectory(a.id, "fable", now) : null, wtr = accountTrajectory(a.id, "week", now);
+        // The way back in sits on the row that needs it.
+        const reauth = (s.code === "sign_in" || s.code === "error") && a.can_reauthenticate;
+        const nowCell = reauth ? `<button class="kbtn" data-reauth="${esc(a.id)}" title="${esc(s.detail || s.text)}" aria-label="Sign in again as ${esc(a.email)}">Sign in again</button>` : nowText(a, s, tr);
+        const cells = [nowCell, ...(hasFable ? [leftMeter(a, s, lim.fable, ftr)] : []), leftMeter(a, s, lim.week, wtr), resetChips(a), renewsCell(a), actions(a)];
+        return { ...base, attrs: `data-href="#/accounts/${encodeURIComponent(a.id)}" data-row-acct="${esc(a.id)}"`, cells };
+      }
       const wtr = accountTrajectory(a.id, "week", now), ftr = lim.fable ? accountTrajectory(a.id, "fable", now) : null;
       const cells = [
         ...(hasFable ? [leftMeter(a, s, lim.fable, ftr)] : []),
@@ -107,7 +152,7 @@ export function accountBands(keep, { id = "accounts", variant = "overview", sele
     });
     return {
       key: g.provider, mark: providerMark(g.provider), name: providerTitle(g.provider), count: `${l.usable} of ${l.total}`,
-      blank: variant === "allowance" && hasFable && !fableHere ? new Set([0]) : null, rows,
+      blank: variant === "allowance" && hasFable && !fableHere ? new Set([0]) : variant === "accounts" && hasFable && !fableHere ? new Set([1]) : null, rows,
     };
   });
   return {

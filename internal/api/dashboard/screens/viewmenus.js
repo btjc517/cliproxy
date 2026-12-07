@@ -77,7 +77,7 @@ function closePop() {
 function openPop(anchor, cls, draw, { onClose, alignLeft = false } = {}) {
   closePop();
   const el = document.createElement("div");
-  el.className = "dpop " + cls;
+  el.className = "dpop vw-pop " + cls;
   document.body.appendChild(el);
   const place = () => {
     // A re-render replaces the anchor; its replacement carries the same data-anchor.
@@ -257,15 +257,15 @@ function dragRows(listEl, done) {
 export function newViewDialog(base, { title = "Save as new view", name = "" } = {}) {
   closePop();
   const scrim = document.createElement("div");
-  scrim.className = "dlg-scrim";
+  scrim.className = "dlg-scrim vw-scrim";
   let keep = false;
   const defName = name || (base.builtin ? `${base.name} copy` : `${base.name} copy`);
   const draw = () => {
-    scrim.innerHTML = `<div class="dlg" role="dialog" aria-modal="true" aria-labelledby="dlg-t">
+    scrim.innerHTML = `<div class="dlg vw-dlg" role="dialog" aria-modal="true" aria-labelledby="dlg-t">
       <h2 id="dlg-t">${esc(title)}</h2>
       <div class="fld"><label for="dlg-name">Name</label><input id="dlg-name" maxlength="${MAX_NAME}" value="${esc(scrim.querySelector("#dlg-name")?.value ?? defName)}" autocomplete="off"></div>
       <button class="chk" data-keep role="checkbox" aria-checked="${keep}">${check(keep ? "true" : "false")}<span>Keep the account selection with this view</span></button>
-      <div class="btns"><button data-cancel>Cancel</button><button class="pri" data-create>Create view</button></div>
+      <div class="btns"><button class="kbtn vw-ghost" data-cancel>Cancel</button><button class="kbtn vw-pri" data-create>Create view</button></div>
     </div>`;
   };
   draw();
@@ -317,7 +317,7 @@ export function startRename(id) {
 export function renameBox(id) {
   if (renaming !== id) return null;
   const v = current(id)?.view;
-  return `<input class="rename" data-rename-input aria-label="View name" maxlength="${MAX_NAME}" value="${esc(v?.name || "")}">`;
+  return `<input class="rename vw-rename" data-rename-input aria-label="View name" maxlength="${MAX_NAME}" value="${esc(v?.name || "")}">`;
 }
 
 export function mountRename(root) {

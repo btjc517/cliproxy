@@ -23,11 +23,17 @@ const reset = () => { S.ui = {}; S.dataPerf = ''; S.dataScope = ''; RD.key = '';
 // The loaded performance is for the window the screen shows.
 const loadedFor = (win) => { setScreenWants(() => ({ perf: win })); S.dataPerf = wantPerfWindow(); };
 
-// The text of each cell in a table row, in order, the account cell first.
+// The text of each cell in a table row, in order, the name first. head is
+// a group's band, which holds the column headers.
 function rowCells(html, cls) {
-  const row = html.split('<div class="tr ').find((r) => r.startsWith(cls));
+  const mark = { head: 'band"', row: 'brow click"', total: 'brow btotal"', earlier: 'brow vw-earlier"' }[cls];
+  const row = html.split('<div class="').find((r) => r.startsWith(mark));
   if (!row) return null;
-  return [...row.matchAll(/<div class="c[^"]*"[^>]*>(.*?)<\/div>/g)].map((m) => m[1].replace(/<[^>]+>/g, '').trim());
+  const at = html.indexOf('<div class="' + row);
+  const whole = html.slice(at).split(/<div class="(?:band|brow)[ "]/)[1];
+  const name = /<span class="b(?:n|name)">(.*?)<\/span>(?:<span class="bcount|<\/div>)/.exec(whole)?.[1] ?? '';
+  const cells = [...whole.matchAll(/<div class="bc[^"]*"[^>]*>(.*?)<\/div>/g)].map((m) => m[1].replace(/<[^>]+>/g, '').trim());
+  return [name.replace(/<[^>]+>/g, '').trim(), ...cells];
 }
 
 test('mixed table columns show each value under its own heading, the total row too', () => {
@@ -402,13 +408,15 @@ test('a saved view can be deleted on a narrow screen, from the options in its he
   // Every rule inside a narrow-screen block.
   const block = css.split('@media (max-width: 860px)').slice(1).map((s) => s.slice(0, s.indexOf('\n}\n'))).join('\n');
   assert.match(block, /\.nav \.vrow \.vmore \{ display: none !important; \}/, 'the sidebar options stay hidden there');
-  assert.match(block, /\.tbar \.vopts \{ display: inline-flex; \}/, 'the header options show instead');
+  const views = await readFile(new URL('../../internal/api/dashboard/app.css', import.meta.url), 'utf8');
+  const narrow = views.split('@media (max-width: 860px)').slice(1).map((s) => s.slice(0, s.indexOf('\n}\n'))).join('\n');
+  assert.match(narrow, /\.pgbar \.vw-ib\.vopts \{ display: inline-flex; \}/, 'the header options show instead');
   reset();
   V.loaded = true;
   V.store = { views: [{ id: 'v-mine', name: 'Mine', panels: [], columns: [], window: 'last7d', accounts: null, builtin: false }], default: '' };
   S.data = { accounts: ACCOUNTS, summary: {} };
   const out = view({ params: ['v-mine'] });
-  assert.match(out.html, /<button class="vopts" data-vopts[^>]*aria-label="Mine options"/);
+  assert.match(out.html, /<button class="iconbtn vw-ib vopts" data-vopts[^>]*aria-label="Mine options"/);
 });
 
 test('the availability forecast follows the weekly cycle to the end of a long window', async () => {
