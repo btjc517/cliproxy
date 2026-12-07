@@ -1,95 +1,119 @@
-// Session details: totals, which accounts served it, token mix and threads.
-import {
-  S, esc, int, fmt, ms, icon, logo, email, pill, warnState, sessions, sessionTitle, sessionHref, names, accountById, status,
-  cacheReuse, pctText, clock, isToday, day, seen, table, toast,
-} from "../core.js";
+// One session: the accounts that served it, its tokens by kind and its agent
+// threads, with the same details the Sessions page shows for it in the sheet.
+import { esc, int, fmt, ms, icon, email, sessions, sessionHref, names, accountById, status, seen, toast } from "../core.js";
+import { region } from "../paint.js";
+import { page, bindPage, bandList, sheetRow, statusIcon, accountIconKind, meter, providerMark, sessionLabel } from "./kit.js";
+import { detail } from "./sessions.js";
+import { isRunning } from "./overview.js";
 
-function stat(label, value, cls = "", unit = "") {
-  return `<div class="stat"><span class="muted">${esc(label)}</span><span class="v ${cls}">${value}${unit ? `<span class="u">${esc(unit)}</span>` : ""}</span></div>`;
+const pct = (part, whole) => (whole > 0 ? (part / whole) * 100 : 0);
+const agentId = (id) => String(id).split(":agent:")[1] || String(id);
+
+// Finds a session, or an agent thread inside one (with its parent).
+function find(id) {
+  const all = sessions();
+  const s = all.find((x) => x.id === id);
+  if (s) return s;
+  for (const p of all) {
+    const t = (p.threads || []).find((x) => x.id === id);
+    if (t) return { ...t, threads: [], parent: p };
+  }
+  return null;
 }
 
+// The rows of the Tokens list: each kind of token with its share. Exported
+// for tests.
+export function tokenKinds(s) {
+  const kinds = [["Read from cache", s.cache_read_tokens], ["Written to cache", s.cache_write_tokens], ["Input", s.input_tokens], ["Output", s.output_tokens]]
+    .map(([label, v]) => ({ label, v: Number(v) || 0 }));
+  const total = kinds.reduce((t, k) => t + k.v, 0);
+  return { total, kinds: kinds.map((k) => ({ ...k, share: pct(k.v, total) })) };
+}
+
+// The Sessions page's details for this session, without its Accounts used
+// section, which the main column shows in full.
+export function sheetDetail(s, nm, now) {
+  const html = detail(s, nm, now);
+  const cut = html.indexOf(`<section class="shs"><div class="shl"><b>Accounts used</b>`);
+  return cut < 0 ? html : html.slice(0, cut);
+}
+
+const crumbs = (s) => {
+  const chev = icon("chevronRight", 14);
+  const parent = s?.parent ? `<a href="${esc(sessionHref(s.parent))}">${esc(sessionLabel(s.parent))}</a>${chev}` : "";
+  const here = !s ? "Not found" : s.parent ? "Thread " + agentId(s.id) : sessionLabel(s);
+  return `<span class="vw-crumbs"><a href="#/sessions">Sessions</a>${chev}${parent}<span class="here">${esc(here)}</span></span>`;
+};
+
 export function view(ctx) {
-  const id = ctx.params[0];
-  const all = sessions();
-  let s = all.find((x) => x.id === id);
+  const s = find(ctx.params[0]);
   if (!s) {
-    for (const p of all) {
-      const t = (p.threads || []).find((x) => x.id === id);
-      if (t) { s = { ...t, threads: [], parent: p }; break; }
-    }
+    return { html: page({ titleHtml: crumbs(null), main: `<div class="bempty">The proxy keeps the most recent sessions only. This one is no longer in its list.</div>` }) };
   }
-  if (!s) {
-    return { html: `<div class="bar"><div class="crumbs"><a href="#/sessions">Sessions</a>${icon("chevronRight", 14)}<span class="here">Not found</span></div></div><div class="body"><div class="empty">The proxy keeps the most recent sessions only. This one is no longer in its list.</div></div>` };
-  }
+  const now = Date.now();
   const nm = names();
   const ids = s.auth_ids || [];
   const byAuth = s.by_auth || {};
+  const live = isRunning(s, now);
   const serving = s.serving_auth_id || (ids.length === 1 ? ids[0] : "");
-  const first = Date.parse(s.first_seen), last = Date.parse(s.last_seen);
-  const live = Date.now() - last < 2 * 60e3;
-  const span = `${clock(first)} to ${live ? "now" : clock(last)}`;
-  const when = isToday(last) ? "today" : day(last);
-  const ttft = s.ttft_ms_p50 ? ms(s.ttft_ms_p50) : "–";
 
+  // ----- accounts used -----
+  const switched = ids.length > 1 ? (ids.length === 2 ? "Switched once" : `Switched ${ids.length - 1} times`) : "One account";
   const acctRows = ids.map((aid) => {
     const a = accountById(aid);
     const st = a ? status(a) : null;
-    const tag = aid === serving && live ? pill("Serving now") : "";
-    const warn = st && (st.kind === "blocked" || st.kind === "error") ? warnState(st.text) : "";
+    const now2 = aid === serving && live;
     const b = byAuth[aid];
+    const warn = st && (st.kind === "blocked" || st.kind === "error") ? `<span class="sub amber">${esc(st.text)}</span>` : "";
     return {
+      icon: a ? statusIcon(accountIconKind(a, now2), now2 ? "Serving now" : st?.text || "") : statusIcon("ready"),
+      name: `${email(nm[aid] || aid)}${now2 ? `<span class="ktag">Serving now</span>` : ""}${warn}`,
       href: a ? "#/accounts/" + encodeURIComponent(aid) : "",
-      cells: [logo(a?.provider || s.provider), `${email(nm[aid] || aid)}${tag}${warn}`, b ? int(b.requests) : "", b ? `<span class="${b.failed ? "warn" : "muted"}">${int(b.failed)}</span>` : ""],
+      cells: [b ? meter(pct(b.requests, s.requests)) : "", b ? `<span class="kfg">${int(b.requests)}</span>` : "", b?.failed ? `<span class="amber">${int(b.failed)}</span>` : ""],
     };
   });
-  const acctCols = [{ label: "", w: 16, cls: "ic" }, { label: "Account" }, { label: "Requests", w: 88, r: true }, { label: "Failed", w: 88, r: true }];
+  const accts = bandList({
+    id: "ss-accts",
+    cols: [{ label: "Share", w: 100 }, { label: "Requests", w: 72, r: true }, { label: "Failed", w: 56, r: true }],
+    groups: ids.length ? [{ key: s.provider || "accounts", mark: providerMark(s.provider), name: "Accounts used", count: switched, rows: acctRows }] : [],
+    empty: "No account has answered this session yet.",
+  });
 
-  const parts = [
-    { k: "Cache read", v: s.cache_read_tokens || 0, color: "var(--chart-1)" },
-    { k: "Cache write", v: s.cache_write_tokens || 0, color: "var(--chart-p90)" },
-    { k: "New input", v: s.input_tokens || 0, color: "var(--chart-p50)" },
-    { k: "Output", v: s.output_tokens || 0, color: "var(--chart-p99)" },
-  ].filter((p) => p.v > 0);
-  const total = parts.reduce((t, p) => t + p.v, 0);
+  // ----- tokens -----
+  const tk = tokenKinds(s);
+  const toks = bandList({
+    id: "ss-tokens",
+    cols: [{ label: "Share", w: 100 }, { label: "Tokens", w: 72, r: true }],
+    groups: [{ key: "tokens", name: "Tokens", count: `${fmt(tk.total)} in all`, rows: tk.kinds.map((k) => ({ name: `<span class="t">${esc(k.label)}</span>`, cells: [meter(k.share), `<span class="kfg">${esc(fmt(k.v))}</span>`] })) }],
+  });
 
+  // ----- threads -----
   const threads = (s.threads || []).slice().sort((a, b) => String(b.last_seen).localeCompare(String(a.last_seen)));
-  const threadCols = [{ label: "Thread" }, { label: "Model", w: 200 }, { label: "Requests", w: 88, r: true }, { label: "Failed", w: 88, r: true }, { label: "Last seen", w: 88, r: true }];
-  const threadRows = threads.map((t) => ({
-    href: sessionHref(t),
-    cells: [`<span class="mono clamp">${esc(String(t.id).split(":agent:")[1] || t.id)}</span>`, `<span class="muted clamp">${esc(t.model || "")}</span>`, int(t.requests), `<span class="${t.failed ? "warn" : "muted"}">${int(t.failed)}</span>`, seen(t.last_seen)],
-  }));
-  const crumbParent = s.parent ? `<a href="${sessionHref(s.parent)}">${esc(sessionTitle(s.parent))}</a>${icon("chevronRight", 14)}` : "";
+  const thr = threads.length ? bandList({
+    id: "ss-threads",
+    cols: [{ label: "Requests", w: 72, r: true }, { label: "Failed", w: 56, r: true }, { label: "Last seen", w: 88, r: true }],
+    groups: [{ key: "threads", name: "Threads", count: `${threads.length} agent ${threads.length === 1 ? "thread" : "threads"}`, rows: threads.map((t) => {
+      const run = isRunning(t, now);
+      return {
+        icon: statusIcon(run ? "running" : t.failed ? "alert" : "ended", run ? "Running" : t.failed ? "Ended, with failures" : "Ended"),
+        name: `<span class="t mono">${esc(agentId(t.id))}</span>`,
+        href: sessionHref(t),
+        cells: [`<span class="kfg">${int(t.requests)}</span>`, t.failed ? `<span class="amber">${int(t.failed)}</span>` : "", esc(seen(t.last_seen))],
+      };
+    }) }],
+  }) : "";
 
-  const html = `
-    <div class="bar">
-      <div class="crumbs"><a href="#/sessions">Sessions</a>${icon("chevronRight", 14)}${crumbParent}<span class="here"><span class="clamp">${esc(s.parent ? "Thread " + (String(s.id).split(":agent:")[1] || "") : sessionTitle(s))}</span></span></div>
-      <div class="end">
-        ${s.machine ? `<span class="row gap6 muted ui">${icon("desktop", 14)}${esc(s.machine)}</span>` : ""}
-        <button class="iconbtn" data-copy aria-label="Copy session id" title="Copy session id">${icon("copy")}</button>
-      </div>
-    </div>
-    <div class="body">
-      <div class="stats">
-        ${stat("Requests", int(s.requests))}
-        ${stat("Failed", int(s.failed), s.failed ? "warn" : "")}
-        ${stat("Active", esc(span), "", when)}
-        ${stat("Cache reuse", pctText(cacheReuse(s)))}
-        ${stat("First token, median", ttft)}
-      </div>
-      <div class="sec">
-        <div class="sech"><div class="t"><b>Accounts used</b><span class="muted">${ids.length > 1 ? (ids.length === 2 ? "Switched once" : `Switched ${ids.length - 1} times`) : ids.length ? "One account" : "No answer yet"}</span></div>${s.model ? `<span class="muted mono">${esc(s.model)}</span>` : ""}</div>
-        ${table(acctCols, acctRows, { empty: "No account has answered yet." })}
-      </div>
-      <div class="sec ${threads.length ? "" : "last"}" style="padding:20px 24px 28px">
-        <div class="t row gap8" style="margin-bottom:16px;align-items:baseline"><b class="ui strong">Tokens</b><span class="muted">${fmt(total)} in all</span></div>
-        <div class="stack">${parts.map((p) => `<i style="flex:${p.v} 1 0;background:${p.color}"></i>`).join("") || `<i style="flex:1;background:var(--surface-2)"></i>`}</div>
-        <div class="keys" style="margin-top:12px">${parts.map((p) => `<span><i style="background:${p.color}"></i>${esc(p.k)}<b>${fmt(p.v)}</b></span>`).join("")}</div>
-      </div>
-      ${threads.length ? `<div class="sec last"><div class="sech"><div class="t"><b>Threads</b><span class="muted">${threads.length} agent ${threads.length === 1 ? "thread" : "threads"}</span></div></div>${table(threadCols, threadRows)}</div>` : ""}
-    </div>`;
+  const main = region("ss|accts", accts, "section", `class="listsec"`)
+    + region("ss|tokens", toks, "section", `class="listsec"`)
+    + region("ss|threads", thr, "section", `class="listsec"`);
+  const speed = s.ttft_ms_p50 ? `<section class="shs"><div class="shl"><b>Speed</b></div>${sheetRow({ name: `<span class="muted">First token, median</span>`, vals: [{ html: esc(ms(s.ttft_ms_p50)), cls: "fg" }] })}</section>` : "";
+  const sheet = region("ss|detail", sheetDetail(s, nm, now) + speed, "div", `class="sedetail"`);
+  const end = `${s.machine ? `<span class="pgread vw-machine">${icon("desktop", 14)}${esc(s.machine)}</span>` : ""}<button class="iconbtn vw-ib" data-copy aria-label="Copy session id" title="Copy session id">${icon("copy")}</button>`;
+  const html = page({ titleHtml: crumbs(s), end, main, sheet, cls: "vwpage vw-session" });
   return {
     html,
     mount(root) {
+      bindPage(root);
       root.querySelector("[data-copy]").onclick = async () => {
         const raw = String(s.id).replace(/^[a-z]+:/, "");
         try { await navigator.clipboard.writeText(raw); toast("Session id copied"); } catch (e) { toast(raw); }

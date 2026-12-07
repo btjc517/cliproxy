@@ -1,10 +1,15 @@
-// Routing: how new sessions pick an account, the queue right now, and the
-// scorer's ranking and shadow comparison when it is on.
+// Routing: the queue new sessions take, how they pick an account, and the
+// scorer's reasons. The queue is one banded list grouped by provider; the
+// settings and what the scorer weighs sit in the sheet.
 import {
-  S, esc, icon, logo, email, pill, warnState, queue, status, limits, plan, planDaysAway,
-  resetLong, clock, names, table, menu, api, write, providerTitle, accounts, lane,
+  S, esc, icon, email, queue, state, status, limits, left, plan, planDaysAway, lanes,
+  resetLong, clock, names, menu, api, write, providerTitle, accounts, lane,
 } from "../core.js";
-import { stateCell, leftCell, resetsAtCell, laneCount, laneSwitch, bindLaneSwitch } from "./acctrow.js";
+import { laneChips, bindLaneSwitch, sessionsOn } from "./acctrow.js";
+import { whenShort } from "./acctbands.js";
+import { accountTrajectory } from "./burn.js";
+import { page, bindPage, bandList, sheetSection, sheetRow, statusIcon, accountIconKind, meter, providerMark, shortName } from "./kit.js";
+import { DAY } from "./timeaxis.js";
 
 export const STRATEGIES = {
   "soonest-reset": { a: "Soonest reset first", b: "Uses up the allowance that renews first, so less of it goes to waste." },
@@ -13,51 +18,94 @@ export const STRATEGIES = {
   "weighted-round-robin": { a: "Weighted round robin", b: "Takes turns, giving accounts with a higher weight more sessions." },
 };
 
-// The status column says why an account is where it is in the queue. An
-// account that takes sessions has the scorer's reason, if any; one that does
-// not has the same state line as every other screen.
-function statusCell(a, isNext, why) {
-  if (isNext) return pill("Next");
-  const st = status(a);
-  if (st.kind === "ready") return st.standby ? `<span class="muted">Reserve, used once the others run out</span>` : why ? `<span class="muted">${esc(why)}</span>` : "";
-  if (st.kind === "usedup" && st.code === "used_up") {
-    const p = plan(a);
-    const reset = st.until || limits(a).week?.reset;
-    if (p.ends && reset && planDaysAway(p.ends) <= Math.ceil((reset - Date.now()) / 864e5)) return warnState("Used up, plan ends before reset");
-  }
-  return stateCell(a);
+const tag = (text) => `<span class="ktag">${esc(text)}</span>`;
+const amber = (text) => `<span class="amber">${esc(text)}</span>`;
+const dim = (text) => (text ? `<span class="kdim">${esc(text)}</span>` : "");
+const quiet = (s) => s.code === "off" || s.code === "no_plan";
+// States with no reading worth drawing: a bar would promise allowance nobody can use.
+const noReading = (s) => ["off", "no_plan", "sign_in", "refused", "error"].includes(s.code);
+const sentence = (t) => String(t || "").charAt(0).toUpperCase() + String(t || "").slice(1);
+
+// How much is left as a meter, as Overview draws it: amber when empty or when
+// it runs out within two days.
+function leftMeter(s, item, tr, now) {
+  if (!item || noReading(s)) return "";
+  if (item.notStarted) return `<span title="The new ${esc(item.title || "week")} starts at the next request">${meter(100)}</span>`;
+  const v = left(item);
+  return meter(v, { tone: v <= 0 ? "amber spent" : tr?.runsOut && tr.runsOut - now < 2 * DAY ? "amber" : "" });
 }
 
-function queueRows(provider, hasFable) {
+// What the account is doing, in the words Overview uses, then muted on the
+// same line why it is skipped or when it is back. The full line is the
+// tooltip, since the cell clips it.
+//   cand: the scorer's entry for the account, when the scorer ranks it.
+export function nowCell(a, { why = "", cand = null, tr = null } = {}) {
+  const s = state(a);
+  const st = status(a);
+  const line = (main, sub = "", title = "") => {
+    const tip = title || [main.replace(/<[^>]+>/g, ""), sub].filter(Boolean).join(", ");
+    return `<span class="rt-now" title="${esc(tip)}">${main}${sub ? `<span class="rt-nsub">${esc(sub)}</span>` : ""}</span>`;
+  };
+  if (quiet(s)) return line(dim(s.text || "Off"), "", s.detail || "Takes no sessions");
+  if (s.code === "refused") return line(amber("Refused by the provider"), s.detail ? "skipped for new sessions" : "", s.detail ? `The provider answers ${s.detail}. Skipped for new sessions.` : "");
+  if (["sign_in", "error", "unavailable"].includes(s.code)) return line(amber(s.text), "", s.detail || s.text);
+  if (s.code === "used_up") {
+    const p = plan(a);
+    const reset = st.until || limits(a).week?.reset;
+    if (p.ends && reset && planDaysAway(p.ends) <= Math.ceil((reset - Date.now()) / DAY)) return line(amber("Used up, plan ends before reset"));
+    return line(amber(s.text || "Used up"), "", s.until ? `${s.text || "Used up"}, back ${resetLong(s.until)}` : "");
+  }
+  if (s.code === "resting") return line(amber("Resting" + (s.until ? " until " + clock(s.until) : "")));
+  // Fine overall, but out of the kind of work the queue shows.
+  // When it is back is the tooltip, as on Overview: the cell keeps to the state.
+  if (st.kind !== "ready") return line(amber(st.text || "Used up"), "", st.until ? `${st.text}, back ${resetLong(st.until)}` : "");
+  const n = sessionsOn(a);
+  const main = n ? "In use" : s.code === "reserve" || st.standby ? "Reserve" : "Ready";
+  const out = tr?.runsOut ? `, <span class="amber">out ${esc(whenShort(tr.runsOut))}</span>` : "";
+  const problems = (cand?.problems || []).map(sentence).join(", ");
+  // A reserve says so already; the scorer's reason only adds to a ready one.
+  const sub = problems || main === "Reserve" ? "" : why;
+  const title = [main + (n ? `, ${n === 1 ? "1 session" : n + " sessions"}` : ""), main === "Reserve" && !why ? "Used once the others run out" : "", problems, why || cand?.summary || ""].filter(Boolean).join(". ");
+  return line(`<span class="kfg">${main}</span>${out}${problems ? `, <span class="amber">${esc(problems.charAt(0).toLowerCase() + problems.slice(1))}</span>` : ""}`, sub, title);
+}
+
+const kindOf = (a) => (lane(a.provider).key === "fable" ? "fable" : "week");
+
+// The queue for one provider as a band group: the accounts new sessions take
+// in order, numbered, then the ones they skip.
+export function queueGroup(provider, { hasFable, ranking = null, now = Date.now() } = {}) {
   const q = queue(provider);
   const list = [...q.order, ...q.rest];
-  if (!list.length) return [];
-  const rows = [{
-    group: true,
-    html: `<div class="c" style="width:40px;flex:0 0 40px"></div><div class="c ic" style="width:16px;flex:0 0 16px">${logo(provider)}</div><div class="c g"><span class="ui strong">${providerTitle(provider)}</span>${laneCount(provider)}</div><div class="c">${laneSwitch(provider)}</div>`,
-  }];
-  list.forEach((a) => {
+  if (!list.length) return null;
+  const l = lane(provider);
+  const cands = new Map((ranking?.candidates || []).map((c) => [c.auth_id, c]));
+  const rows = list.map((a) => {
+    const s = state(a), lim = limits(a);
     const rank = q.order.indexOf(a);
-    const lim = limits(a);
-    rows.push({
-      href: "#/accounts/" + encodeURIComponent(a.id),
+    const next = q.next && q.next.id === a.id;
+    const inUse = sessionsOn(a) > 0 && s.usable;
+    const wtr = accountTrajectory(a.id, "week", now), ftr = lim.fable ? accountTrajectory(a.id, "fable", now) : null;
+    const tr = kindOf(a) === "fable" ? ftr : wtr;
+    return {
+      icon: statusIcon(accountIconKind(a, inUse), s.text || ""),
+      name: `<span class="rt-rank">${rank >= 0 ? rank + 1 : ""}</span>${email(a.email)}${next ? tag("Next") : ""}`,
+      cls: `click ${quiet(s) ? "dimrow" : ""}`,
+      attrs: `data-href="#/accounts/${encodeURIComponent(a.id)}" data-row-acct="${esc(a.id)}"`,
       cells: [
-        rank >= 0 ? `<span class="muted">${rank + 1}</span>` : "",
-        "",
-        email(a.email),
-        resetsAtCell(a, lim.week, true),
-        ...(hasFable ? [leftCell(a, lim.fable)] : []),
-        leftCell(a, lim.week),
-        statusCell(a, q.next && a.id === q.next.id, q.why[a.id]),
+        nowCell(a, { why: rank < 0 ? q.why[a.id] || "" : "", cand: cands.get(a.id) || null, tr: s.usable ? tr : null }),
+        ...(hasFable ? [leftMeter(s, lim.fable, ftr, now)] : []),
+        leftMeter(s, lim.week, wtr, now),
+        !noReading(s) && lim.week?.reset ? `<span title="${esc(resetLong(lim.week.reset))}">${esc(whenShort(lim.week.reset))}</span>` : "",
       ],
-    });
+    };
   });
-  return rows;
+  const fableHere = list.some((a) => limits(a).fable);
+  return { key: provider, mark: providerMark(provider), name: providerTitle(provider), count: `${l.usable} of ${l.total}`, blank: hasFable && !fableHere ? new Set([1]) : null, rows };
 }
 
 function candidateWhy(c) {
-  const problems = (c.problems || []).map((p) => `<span class="warn">${esc(p.charAt(0).toUpperCase() + p.slice(1))}.</span> `).join("");
-  return `<span>${problems}${esc(c.summary || "")}</span>`;
+  const problems = (c.problems || []).map((p) => `<span class="amber">${esc(sentence(p))}.</span> `).join("");
+  return `<span class="rt-why">${problems}${esc(c.summary || "")}</span>`;
 }
 
 // Why an account takes no new session, in the words its row uses on every
@@ -66,60 +114,89 @@ export function skippedWhy(c, laneKey) {
   const a = accounts().find((x) => x.id === c.auth_id);
   if (!a) return candidateWhy(c);
   const st = status(a, laneKey);
-  if (st.kind === "ready") return `<span>${esc(st.standby ? "Reserve: used when every rotation account is out" : c.summary || "")}</span>`;
+  if (st.kind === "ready") return `<span class="rt-why">${esc(st.standby ? "Reserve: used when every rotation account is out" : c.summary || "")}</span>`;
   const back = st.until && !/ until /.test(st.text) ? ", back " + resetLong(st.until) : "";
   const detail = st.detail && st.detail !== st.text ? " (" + st.detail + ")" : "";
-  return `<span>${esc(st.text + back + detail)}</span>`;
+  return `<span class="rt-why">${esc(st.text + back + detail)}</span>`;
 }
 
-// The scorer: how it would place a new session now, and how its shadow
-// picks compared with the live router's.
-function scorer() {
-  const R = S.data?.router || {};
-  if (!R.mode || R.mode === "off") return "";
+// The kind of work a model id belongs to, by its lane's name: the page never
+// shows a model id.
+const workOf = (provider, model) => {
+  const l = lanes(provider).find((x) => x.model && x.model === model);
+  return l?.title || providerTitle(provider);
+};
+
+// In a shadow test the scorer does not place sessions, so its own ranking
+// and the picks it would have made differently are listed under the queue.
+function shadowSection(R) {
   const nm = names();
-  const shadow = R.shadow || {};
-  const choices = shadow.choices || 0, agreed = shadow.agreed || 0;
-  let lead = R.mode === "shadow"
-    ? (choices
-      ? `Runs next to the live router without changing anything. In the last 24 hours it agreed with the live pick on <b class="strong">${agreed} of ${choices}</b> new sessions.`
-      : "Runs next to the live router without changing anything. No choices recorded in the last 24 hours: a choice needs two ready accounts.")
-    : "Places new sessions. The queue above follows this ranking.";
+  const groups = (R.rankings || []).filter((x) => !x.lane || x.lane === lane(x.provider).key).map((r) => {
+    const ranked = (r.candidates || []).filter((c) => !c.excluded);
+    const excluded = (r.candidates || []).filter((c) => c.excluded);
+    const many = lanes(r.provider).length > 1;
+    return {
+      key: "sc-" + r.provider, mark: providerMark(r.provider), name: providerTitle(r.provider) + (many ? ", " + lane(r.provider).title : ""), count: `${ranked.length} ranked`,
+      rows: [...ranked, ...excluded].map((c) => ({
+        icon: "",
+        name: `<span class="rt-rank">${c.excluded ? "" : ranked.indexOf(c) + 1}</span><span class="t">${esc(nm[c.auth_id] || c.account || c.auth_id)}</span>`,
+        cls: c.excluded ? "dimrow" : "",
+        attrs: `title="${esc(c.excluded ? skippedWhy(c, r.lane || lane(r.provider).key).replace(/<[^>]+>/g, "") : [...(c.problems || []), c.summary || ""].filter(Boolean).join(". "))}"`,
+        cells: [c.excluded ? skippedWhy(c, r.lane || lane(r.provider).key) : candidateWhy(c)],
+      })),
+    };
+  });
+  const disagreed = (R.shadow || {}).disagreed || [];
+  if (disagreed.length) {
+    groups.push({
+      key: "sc-diff", mark: statusIcon("alert"), name: "Picked differently", count: String(disagreed.length),
+      rows: disagreed.map((d) => {
+        const top = (d.ranking || []).find((c) => c.auth_id === d.shadow) || {};
+        return {
+          icon: "",
+          name: `<span class="t">${esc(shortName(nm[d.shadow] || d.shadow))}</span><span class="kdim">instead of ${esc(shortName(nm[d.live] || d.live))}</span>`,
+          attrs: `title="${esc(`The scorer would pick ${nm[d.shadow] || d.shadow}; the live router picked ${nm[d.live] || d.live}. ${[...(top.problems || []), top.summary || ""].filter(Boolean).join(". ")}`)}"`,
+          cells: [candidateWhy(top), esc(d.provider ? workOf(d.provider, d.model) : ""), esc(clock(d.at))],
+        };
+      }),
+    });
+  }
+  // Where the groups differ in columns, the band of the ranking says "Why",
+  // the band of the differences adds the work and the time.
+  const cols = [{ label: "Why", w: 360 }, { label: "Work", w: 96 }, { label: "When", w: 48, r: true }];
+  const blank = new Set([1, 2]);
+  const html = bandList({ id: "rtsc", cols, groups: groups.map((g) => (g.key === "sc-diff" ? g : { ...g, blank, rows: g.rows.map((r) => ({ ...r, cells: [...r.cells, "", ""] })) })) });
+  return `<section class="pgsec"><div class="pghead"><b>If a new session started now</b><span class="pgsub">The scorer's ranking, shadow test</span></div>${html}</section>`;
+}
+
+// The sheet's explanation of the order: one line per thing the scorer
+// weighs, or the strategy's own sentence when no scorer runs.
+function orderExplained(R, mode, curInfo) {
+  if (mode === "off") {
+    return sheetSection("rt|why", "How the order is set", `<p class="rt-note">${esc(curInfo.b || "")}</p>`);
+  }
+  const row = (name, val = "", title = "") => sheetRow({ name: esc(name), vals: val ? [{ html: esc(val), cls: "fg" }] : [], attrs: title ? `title="${esc(title)}"` : "" });
+  let rows = "";
+  if (mode === "shadow") {
+    const sh = R.shadow || {};
+    rows += row("Runs beside the live router", "Changes nothing", "The live order still places new sessions. The scorer only records what it would pick.");
+    rows += sh.choices
+      ? row("Agreed with the live pick", `${sh.agreed || 0} of ${sh.choices}`, `In the last 24 hours it agreed with the live pick on ${sh.agreed || 0} of ${sh.choices} new sessions.`)
+      : row("Agreed with the live pick", "No choices yet", "No choices recorded in the last 24 hours: a choice needs two ready accounts.");
+  } else {
+    rows += row("Places new sessions", "Live", "The queue follows this ranking.");
+  }
+  rows += row("Allowance left before each refill", "", "Sends new sessions where allowance would otherwise go unused.");
+  rows += row("How fast each must spend to use it all", "", "An account that needs more an hour to use its allowance before it refills ranks higher.");
+  rows += row("Sessions already on the account", "", "Steers new sessions away from busy accounts.");
   // The headroom line is kept on the 5-hour window, so it says nothing once
   // no account has one.
   const headroom = accounts().some((a) => limits(a).short) ? Object.entries(R.headroom || {}) : [];
-  if (headroom.length) lead += ` Keeps ${headroom.map(([a, line]) => `${esc(a)} below <b class="strong">${Math.round(line * 100)}%</b> of its 5-hour window`).join(", ")} while another account has room.`;
-
-  const cols = [{ label: "#", w: 40 }, { label: "", w: 16, cls: "ic" }, { label: "Account", w: 280 }, { label: "Why", cls: "why" }];
-  let html = `<div class="sec">
-    <div class="sech tall"><div class="t"><b>${R.mode === "shadow" ? "Scorer, shadow test" : "Scorer"}</b></div></div>
-    <div class="ui muted" style="padding:0 24px 16px;max-width:820px">${lead}</div>`;
-  // One ranking per provider: the one for the kind of work the queue shows.
-  for (const r of (R.rankings || []).filter((x) => !x.lane || x.lane === lane(x.provider).key)) {
-    const ranked = (r.candidates || []).filter((c) => !c.excluded);
-    const excluded = (r.candidates || []).filter((c) => c.excluded);
-    const rows = [...ranked, ...excluded].map((c) => ({
-      cells: [
-        c.excluded ? `<span class="muted">–</span>` : `<span class="muted">${ranked.indexOf(c) + 1}</span>`,
-        logo(r.provider),
-        `<span class="${c.excluded ? "muted" : ""} clamp">${esc(nm[c.auth_id] || c.account || c.auth_id)}</span>`,
-        c.excluded ? skippedWhy(c, r.lane || lane(r.provider).key) : candidateWhy(c),
-      ],
-      cls: c.excluded ? "dim" : "",
-    }));
-    html += `<div class="subhead">If a new ${esc(providerTitle(r.provider))} session started now${r.model ? ` <span class="mono">${esc(r.model)}</span>` : ""}</div>${table(cols, rows)}`;
-  }
-  const disagreed = shadow.disagreed || [];
-  if (R.mode === "shadow" && disagreed.length) {
-    const dcols = [{ label: "When", w: 64 }, { label: "Model", w: 180 }, { label: "Live picked", w: 220 }, { label: "Scorer picks", w: 220 }, { label: "Why", cls: "why" }];
-    const rows = disagreed.map((d) => {
-      const top = (d.ranking || []).find((c) => c.auth_id === d.shadow) || {};
-      return { cells: [clock(d.at), `<span class="mono clamp">${esc(d.model || "")}</span>`, `<span class="clamp">${esc(nm[d.live] || d.live)}</span>`, `<span class="clamp">${esc(nm[d.shadow] || d.shadow)}</span>`, candidateWhy(top)] };
-    });
-    html += `<div class="subhead">Where it would have picked differently</div>${table(dcols, rows)}`;
-  }
-  return html + `</div>`;
+  for (const [who, line] of headroom) rows += row(`Keeps ${shortName(who)} under its 5-hour window`, Math.round(line * 100) + "%", `Keeps ${who} below ${Math.round(line * 100)}% of its 5-hour window while another account has room.`);
+  return sheetSection("rt|why", mode === "shadow" ? "What the scorer weighs, shadow test" : "What the scorer weighs", rows);
 }
+
+const SWITCH = (on, attr, label) => `<button class="rt-sw ${on ? "on" : ""}" ${attr} role="switch" aria-checked="${on}" aria-label="${esc(label)}" title="${esc(label)}"></button>`;
 
 export function view() {
   const routing = S.data?.routing || {};
@@ -130,36 +207,38 @@ export function view() {
   const prime = (routing.prime_after_reset || []).map(providerTitle);
   // With the scorer live the strategy no longer places sessions, so the page
   // shows the scorer as the order. In shadow the strategy still places them.
-  const mode = S.data?.router?.mode || "off";
+  const R = S.data?.router || {};
+  const mode = R.mode || "off";
   const live = mode === "live";
-  const order = live
-    ? `<div class="setrow"><div class="k"><b>Order</b><span>The scorer sends new sessions where allowance would otherwise go unused, and away from busy accounts.</span></div><div class="v">Scorer</div></div>`
-    : `<div class="setrow"><div class="k"><b>Order</b><span>${esc(curInfo.b)}</span></div><div class="v"><button class="btn outline" data-strategy>${esc(curInfo.a)}${icon("chevronUpDown", 14)}</button></div></div>`;
-  const queueNote = live ? "Scorer ranking" : mode === "shadow" ? "Live order, " + curInfo.a.toLowerCase() : "";
+  const now = Date.now();
 
   const hasFable = accounts().some((a) => limits(a).fable);
-  const cols = [{ label: "#", w: 40 }, { label: "", w: 16, cls: "ic" }, { label: "Account" }, { label: "Week resets", w: 160 }, ...(hasFable ? [{ label: "Fable left", w: 120 }] : []), { label: "Week left", w: 120 }, { label: "Status", w: 280 }];
-  const rows = [...queueRows("claude", hasFable), ...queueRows("codex", hasFable)];
+  // The scorer's ranking for the kind of work the queue shows, per provider.
+  const rankingFor = (p) => (live ? (R.rankings || []).find((r) => r.provider === p && (!r.lane || r.lane === lane(p).key)) || null : null);
+  const groups = ["claude", "codex"].map((p) => queueGroup(p, { hasFable, ranking: rankingFor(p), now })).filter(Boolean);
+  const cols = [{ label: "Now", w: 200 }, ...(hasFable ? [{ label: "Fable left", w: 100 }] : []), { label: "Week left", w: 100 }, { label: "Week resets", w: 68 }];
+  const queueNote = live ? "Scorer ranking" : mode === "shadow" ? "Live order, " + curInfo.a.toLowerCase() : "";
+  const chips = ["claude", "codex"].map(laneChips).join("");
+  const main = `<section class="pgsec rt-queue">
+      <div class="pghead"><b>Queue right now</b>${queueNote ? `<span class="pgsub">${esc(queueNote)}</span>` : ""}<span class="pgend">${chips}</span></div>
+      ${bandList({ id: "rt", cols, groups, empty: "No accounts signed in." })}
+    </section>${mode === "shadow" ? shadowSection(R) : ""}`;
 
-  const html = `
-    <div class="bar titled"><span class="title">Routing</span></div>
-    <div class="body">
-      <div class="setgrp">
-        <h3>How new sessions pick an account</h3>
-        ${order}
-        <div class="setrow"><div class="k"><b>Keep a session on one account</b><span>The prompt cache belongs to one account. A session moves only when its account runs out.</span></div><div class="v"><button class="toggle ${affinity ? "on" : ""}" data-affinity role="switch" aria-checked="${affinity}" aria-label="Keep a session on one account"></button></div></div>
-        ${prime.length ? `<div class="setrow"><div class="k"><b>Start new weeks early</b><span>Sends a first request after a weekly reset so the new week starts at once.</span></div><div class="v">${esc(prime.join(", "))}</div></div>` : ""}
-      </div>
-      <div class="sec ${mode !== "off" ? "" : "last"}">
-        <div class="sech tall"><div class="t"><b>Queue right now</b>${queueNote ? `<span class="muted">${esc(queueNote)}</span>` : ""}</div></div>
-        ${table(cols, rows, { empty: "No accounts signed in." })}
-      </div>
-      ${scorer()}
-    </div>`;
+  const orderVal = live
+    ? { html: `<span class="kfg">Scorer</span>` }
+    : { html: `<button class="kbtn rt-pick" data-strategy aria-label="Order: ${esc(curInfo.a)}">${esc(curInfo.a)}${icon("chevronUpDown", 12, "currentColor")}</button>` };
+  const orderTip = live ? "The scorer sends new sessions where allowance would otherwise go unused, and away from busy accounts." : curInfo.b;
+  const how = sheetRow({ name: "Order", vals: [orderVal], attrs: `title="${esc(orderTip)}"` })
+    + sheetRow({ name: "Keep a session on one account", vals: [{ html: SWITCH(affinity, "data-affinity", "Keep a session on one account") }], attrs: `title="The prompt cache belongs to one account. A session moves only when its account runs out."` })
+    + (prime.length ? sheetRow({ name: "Start new weeks early", vals: [{ html: esc(prime.join(", ")), cls: "fg" }], attrs: `title="Sends a first request after a weekly reset so the new week starts at once."` }) : "");
+  const sheet = sheetSection("rt|how", "How new sessions pick an account", how) + orderExplained(R, mode, curInfo);
+
+  const html = page({ title: "Routing", main, sheet, cls: "rtpage" });
 
   return {
     html,
     mount(root) {
+      bindPage(root);
       bindLaneSwitch(root);
       const pick = root.querySelector("[data-strategy]");
       if (pick) pick.onclick = (e) => menu(e.currentTarget, strategies.map((id) => ({

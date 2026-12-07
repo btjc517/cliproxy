@@ -11,7 +11,7 @@ import { allowanceSeries, accountTrajectory, projectedAt, projectionPoints, rese
 import { model as availModel, available } from "./timeline.js";
 import { EMPTY, addC, usageData, displayBuckets, usageSum, bucketAt, bucketsIn, perfScope, perfCounts, perfAt, historyBefore, spanData, perfFigures, usageFigures, loadRangeData } from "./series.js";
 import { HOUR, DAY, fracOf, plotWidth, addDays, midnight, timeTicks, endText, spanLabel, dateText, dayText, rangeText } from "./timeaxis.js";
-import { plot, lines, dot, bars, band, card, legend, yTop } from "./tplot.js";
+import { plot, lines, dot, bars, band, card, yTop } from "./tplot.js";
 import { region } from "../paint.js";
 
 const FORMAT = { key: "format", choices: [["lines", "Lines"], ["bars", "Bars"]], def: "lines" };
@@ -57,29 +57,42 @@ export function opt(type, options, key) {
 
 // ---------- panel frame ----------
 
-// The header row and plot of one panel. idx is its place on the page, for options.
+// A legend of short line keys, as the Usage page draws them: solid for the
+// main series, dashed where the series is.
+const lineLegend = (items) => `<span class="plegend">${items.map((l) => `<span><i class="lg${l.dash ? " dash" : ""}" style="border-top-color:${l.color}"></i>${esc(l.label)}</span>`).join("")}</span>`;
+
+// One panel as a section of a stacked-panel page: a 20px label row (name,
+// figure, what the figure covers, then the legend or the panel's switches at
+// the right) over the plot. idx is its place on the page, for options.
 export function panelHtml(type, idx, built, options) {
   const def = PANELS[type];
   const opts = (def.options || []).map((o) => {
     const cur = opt(type, options, o.key);
     const choices = o.choices.filter(([id]) => !o.shown || o.shown(id));
     if (choices.length < 2) return "";
-    return choices.map(([id, label]) => `<button class="${cur === id ? "on" : ""}" data-opt="${idx}" data-key="${o.key}" data-val="${id}" aria-pressed="${cur === id}">${esc(label)}</button>`).join(`<span aria-hidden="true">·</span>`);
+    return `<div class="chips3" role="group" aria-label="${esc(def.title)}, ${esc(o.key)}">${choices.map(([id, label]) => `<button class="${cur === id ? "on" : ""}" data-opt="${idx}" data-key="${o.key}" data-val="${id}" aria-pressed="${cur === id}">${esc(label)}</button>`).join("")}</div>`;
   }).join("");
-  const right = built.legend ? legend(built.legend)
-    : opts ? `<div class="po" role="group" aria-label="${esc(def.title)} options">${opts}</div>`
-    : built.note ? `<span class="pnote">${esc(built.note)}</span>` : "";
+  const parts = [built.legend ? lineLegend(built.legend) : "", opts, !built.legend && !opts && built.note ? `<span class="pgread">${esc(built.note)}</span>` : ""].filter(Boolean).join("");
   // The figure and the legend follow the window: regions, so a pan or zoom
   // redraws them without the rest of the page.
-  const title = `<b>${esc(def.title)}</b>${built.figure ? `<span class="pf">${esc(built.figure)}</span>` : ""}${built.qual ? `<span class="pq">${esc(built.qual)}</span>` : ""}`;
-  return `<section class="panel" data-panel-type="${type}" data-idx="${idx}">
-    <div class="ph">
-      ${region(`ph|${idx}|${type}`, title, "div", `class="pt"`)}
-      ${region(`pr|${idx}|${type}`, right, "div", `style="display:contents"`)}
+  const title = `<b>${esc(def.title)}</b>${built.figure ? `<span class="vw-fig">${esc(built.figure)}</span>` : ""}${built.qual ? `<span class="pgsub">${esc(built.qual)}</span>` : ""}`;
+  return `<section class="pgsec vw-panel" data-panel-type="${type}" data-idx="${idx}">
+    <div class="pghead">
+      ${region(`ph|${idx}|${type}`, title, "div", `class="vw-pt"`)}
+      ${region(`pr|${idx}|${type}`, parts ? `<span class="pgend">${parts}</span>` : "", "div", `style="display:contents"`)}
     </div>
-    ${built.html}
+    <div class="pgplot vw-plot">${built.html}</div>
   </section>`;
 }
+
+// The inks a panel draws with. The stacked-panel pages pass mono: the main
+// series in the ink colour, a second one in grey, bars grey and failures
+// amber, as the redesigned pages draw. Other callers keep the chart colours.
+const INKS = {
+  chart: { main: "var(--chart-1)", p50: "var(--chart-p50)", p90: "var(--chart-p90)", p99: "var(--chart-p99)", fail: "var(--chart-fail)", bar: null, dash99: "" },
+  mono: { main: "var(--fg)", p50: "var(--fg)", p90: "var(--pool-forecast)", p99: "var(--dimmer)", fail: "var(--warn-text)", bar: "var(--bar)", dash99: "4 3" },
+};
+const inks = (ctx) => (ctx.mono ? INKS.mono : INKS.chart);
 
 // ---------- building ----------
 
@@ -220,7 +233,10 @@ function usagePanel(ctx, o, type, m) {
   if (idx.length) {
     if (format === "bars") {
       max = yTop(idx.map(totalAt));
-      content = bars(idx.map((i) => ({ t0: d.starts[i], t1: Math.min(d.ends[i], Math.max(d.starts[i] + 1, ctx.now)), segs: ids.map((id) => ({ v: valOf(id, i), color: accountColor(id), acct: id })) })), v, max);
+      // Grey bars on the stacked-panel pages, each account still its own
+      // segment so a table row can light it.
+      const barInk = inks(ctx).bar;
+      content = bars(idx.map((i) => ({ t0: d.starts[i], t1: Math.min(d.ends[i], Math.max(d.starts[i] + 1, ctx.now)), segs: ids.map((id) => ({ v: valOf(id, i), color: barInk || accountColor(id), acct: id })) })), v, max);
     } else {
       max = yTop(idx.flatMap((i) => ids.map((id) => valOf(id, i))));
       const shown = ids.filter((id) => idx.some((i) => at(id, i)));
@@ -259,9 +275,10 @@ function cachePanel(ctx) {
   const sumAt = (i) => ids.reduce((t, id) => addC(t, d.accounts[id]?.[i]), EMPTY());
   const mid = (i) => Math.min((d.starts[i] + d.ends[i]) / 2, ctx.now);
   const pts = idx.map((i) => ({ t: mid(i), v: cacheReuse(sumAt(i)) }));
-  let content = lines([{ color: "var(--chart-1)", width: 1.5, bridge: true, pts }], v, 100, height);
+  const ink = inks(ctx).main;
+  let content = lines([{ color: ink, width: 1.5, bridge: true, pts }], v, 100, height);
   const lastPt = [...pts].reverse().find((p) => p.v != null);
-  if (lastPt && lastPt.t >= ctx.now - 2 * HOUR) content += dot(lastPt.t, lastPt.v, 100, "var(--chart-1)", v);
+  if (lastPt && lastPt.t >= ctx.now - 2 * HOUR) content += dot(lastPt.t, lastPt.v, 100, ink, v);
   const html = plot({ group: ctx.group, panel: "cache", window: v, ticks: ctx.ticks, height, labels: ctx.labels, hatch: true, y: { max: 100, fmt: (x) => Math.round(x) + "%" }, content, over: ctx.hint || "" });
   const s = span(ctx);
   let figure = "–", qual = "of input read from cache";
@@ -272,16 +289,17 @@ function cachePanel(ctx) {
     if (i < 0) return null;
     const b = sumAt(i), r = cacheReuse(b);
     if (r == null) return { chip: "", card: hovered ? card({ title: bucketName(d.starts[i], d.ends[i]), foot: "No requests" }) : "" };
-    return { chip: pctText(r), dots: [{ y: r / 100, color: "var(--chart-1)" }], card: hovered ? card({ title: bucketName(d.starts[i], d.ends[i]), rows: [{ k: "Read from cache", v: fmt(b.cache_read_tokens) }, { k: "Requests", v: int(b.requests) }] }) : "" };
+    return { chip: pctText(r), dots: [{ y: r / 100, color: ink }], card: hovered ? card({ title: bucketName(d.starts[i], d.ends[i]), rows: [{ k: "Read from cache", v: fmt(b.cache_read_tokens) }, { k: "Requests", v: int(b.requests) }] }) : "" };
   };
   return { html, figure, qual, probe };
 }
 
 // ---------- performance ----------
 
+// [label, field, ink key]
 const PCT_LINES = {
-  ttft: [["p50", "ttft_p50_ms", "var(--chart-p50)"], ["p90", "ttft_p90_ms", "var(--chart-p90)"], ["p99", "ttft_p99_ms", "var(--chart-p99)"]],
-  latency: [["p50", "latency_p50_ms", "var(--chart-p50)"], ["p90", "latency_p90_ms", "var(--chart-p90)"], ["p99", "latency_p99_ms", "var(--chart-p99)"]],
+  ttft: [["p50", "ttft_p50_ms", "p50"], ["p90", "ttft_p90_ms", "p90"], ["p99", "ttft_p99_ms", "p99"]],
+  latency: [["p50", "latency_p50_ms", "p50"], ["p90", "latency_p90_ms", "p90"], ["p99", "latency_p99_ms", "p99"]],
 };
 
 // Percentiles for the figure: for the window as loaded (the qualifier names a
@@ -300,10 +318,11 @@ function perfPlot(ctx, type, series, max, yfmt, extra = "") {
 function percentilePanel(ctx, type) {
   const v = ctx.window, ps = ctx.perf, height = PANELS[type].height;
   const list = (ps?.series || []).filter((b) => b.t1 > v.start && b.t0 < v.end);
-  const keys = PCT_LINES[type].filter(([, k]) => list.some((b) => k in b));
+  const ink = inks(ctx);
+  const keys = PCT_LINES[type].filter(([, k]) => list.some((b) => k in b)).map(([label, k, c]) => [label, k, ink[c], c === "p99" ? ink.dash99 : ""]);
   const max = yTop(list.flatMap((b) => keys.map(([, k]) => Number(b[k]) || 0)));
   const mid = (b) => Math.min((b.t0 + b.t1) / 2, ctx.now);
-  const ser = keys.map(([, k, color]) => ({ color, width: 1.5, bridge: true, pts: list.map((b) => ({ t: mid(b), v: b.requests ? Number(b[k]) || null : null })) }));
+  const ser = keys.map(([, k, color, dash]) => ({ color, dash, width: 1.5, bridge: true, pts: list.map((b) => ({ t: mid(b), v: b.requests ? Number(b[k]) || null : null })) }));
   let dots = "";
   const last = [...list].reverse().find((b) => b.requests);
   if (last && last.t1 >= ctx.now - 2 * ps.step) for (const [, k, color] of keys) if (last[k]) dots += dot(mid(last), last[k], max, color, v);
@@ -319,7 +338,7 @@ function percentilePanel(ctx, type) {
     const rows = keys.filter(([, k]) => b[k]).map(([label, k, color]) => ({ k: label, v: ms(b[k]), color }));
     return { chip: ms(b[keys[0]?.[1]]), dots: keys.filter(([, k]) => b[k]).map(([, k, color]) => ({ y: b[k] / max, color })), card: hovered ? card({ title: bucketName(b.t0, b.t1), rows, foot: `${int(b.requests)} requests` }) : "" };
   };
-  return { html, figure, qual, probe, legend: keys.map(([label, , color]) => ({ label, color })) };
+  return { html, figure, qual, probe, legend: keys.map(([label, , color, dash]) => ({ label, color, dash: !!dash })) };
 }
 
 const perSec = (x) => (x ? (x < 10 ? x.toFixed(1) : String(Math.round(x))) : "–");
@@ -329,9 +348,10 @@ function throughputPanel(ctx) {
   const list = (ps?.series || []).filter((b) => b.t1 > v.start && b.t0 < v.end);
   const max = yTop(list.map((b) => Number(b.throughput_p50) || 0));
   const mid = (b) => Math.min((b.t0 + b.t1) / 2, ctx.now);
-  let content = lines([{ color: "var(--chart-1)", width: 1.5, bridge: true, pts: list.map((b) => ({ t: mid(b), v: b.requests ? Number(b.throughput_p50) || null : null })) }], v, max, height);
+  const ink = inks(ctx).main;
+  let content = lines([{ color: ink, width: 1.5, bridge: true, pts: list.map((b) => ({ t: mid(b), v: b.requests ? Number(b.throughput_p50) || null : null })) }], v, max, height);
   const last = [...list].reverse().find((b) => b.requests && b.throughput_p50);
-  if (last && last.t1 >= ctx.now - 2 * ps.step) content += dot(mid(last), last.throughput_p50, max, "var(--chart-1)", v);
+  if (last && last.t1 >= ctx.now - 2 * ps.step) content += dot(mid(last), last.throughput_p50, max, ink, v);
   const html = perfPlot(ctx, "throughput", content, max, (x) => (x ? String(Math.round(x)) : "0"));
   const tp = perfFigure(ctx, (q) => q?.throughput || null);
   const figure = tp?.p50 ? perSec(tp.p50) + " tokens/s" : "–";
@@ -339,8 +359,8 @@ function throughputPanel(ctx) {
     const b = t <= ctx.now ? perfAt(ps, t) : null;
     if (!b) return null;
     if (!b.requests || !b.throughput_p50) return { chip: "", card: hovered ? card({ title: bucketName(b.t0, b.t1), foot: "No requests" }) : "" };
-    const rows = [{ k: "Median", v: perSec(b.throughput_p50) + " tokens/s", color: "var(--chart-1)" }, ...(b.throughput_p10 ? [{ k: "Slowest 10%", v: "under " + perSec(b.throughput_p10) }] : [])];
-    return { chip: perSec(b.throughput_p50), dots: [{ y: b.throughput_p50 / max, color: "var(--chart-1)" }], card: hovered ? card({ title: bucketName(b.t0, b.t1), rows, foot: `${int(b.requests)} requests` }) : "" };
+    const rows = [{ k: "Median", v: perSec(b.throughput_p50) + " tokens/s", color: ink }, ...(b.throughput_p10 ? [{ k: "Slowest 10%", v: "under " + perSec(b.throughput_p10) }] : [])];
+    return { chip: perSec(b.throughput_p50), dots: [{ y: b.throughput_p50 / max, color: ink }], card: hovered ? card({ title: bucketName(b.t0, b.t1), rows, foot: `${int(b.requests)} requests` }) : "" };
   };
   return { html, figure, qual: perfQual(ctx, "median"), probe };
 }
@@ -351,7 +371,7 @@ function failuresPanel(ctx, o) {
   const list = (ps?.series || []).filter((b) => b.t1 > v.start && b.t0 < v.end);
   const rateOf = (b) => (b.requests ? ((Number(b.failed) || 0) / b.requests) * 100 : null);
   const max = yTop(list.map((b) => rateOf(b) || 0));
-  const color = "var(--chart-fail)";
+  const color = inks(ctx).fail;
   let content;
   if (format === "bars") content = bars(list.map((b) => ({ t0: b.t0, t1: Math.min(b.t1, Math.max(b.t0 + 1, ctx.now)), segs: [{ v: rateOf(b) || 0, color }] })), v, max);
   else content = lines([{ color, width: 1.5, bridge: true, pts: list.map((b) => ({ t: Math.min((b.t0 + b.t1) / 2, ctx.now), v: rateOf(b) })) }], v, max, height);

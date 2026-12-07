@@ -92,6 +92,15 @@ export function laneSwitch(provider) {
   return `<div class="po" role="group" aria-label="${esc(providerTitle(provider))} work shown">${all.map((l) => `<button class="${l.key === on ? "on" : ""}" data-lane="${esc(provider)}:${esc(l.key)}" aria-pressed="${l.key === on}" title="Order, next account and forecasts for ${esc(l.title)}">${esc(l.title)}</button>`).join(`<span aria-hidden="true">·</span>`)}</div>`;
 }
 
+// The same switch in the new look: small chips, the picked one lifted.
+// bindLaneSwitch binds both.
+export function laneChips(provider) {
+  const all = lanes(provider);
+  if (all.length < 2) return "";
+  const on = lane(provider).key;
+  return `<div class="chips3" role="group" aria-label="${esc(providerTitle(provider))} work shown">${all.map((l) => `<button class="${l.key === on ? "on" : ""}" data-lane="${esc(provider)}:${esc(l.key)}" aria-pressed="${l.key === on}" title="Order, next account and forecasts for ${esc(l.title)}">${esc(l.title)}</button>`).join("")}</div>`;
+}
+
 export function bindLaneSwitch(root) {
   root.querySelectorAll("[data-lane]").forEach((b) => {
     b.onclick = (e) => {

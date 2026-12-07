@@ -235,3 +235,25 @@ test('migration of the old Performance layout runs when views load', async () =>
   assert.equal(srv.puts, 1);
   assert.deepEqual(srv.body.views.map((v) => v.id), ['performance']);
 });
+
+test('a view\'s sheet lists the figures its panels and columns have, and none for an allowance view', async () => {
+  const { sheetFigures } = await import('../../internal/api/dashboard/screens/viewsheet.js');
+  const saved = S.data;
+  S.data = { summary: { pricing: {} } };
+  const perf = BUILTINS.find((v) => v.id === 'performance');
+  assert.deepEqual(sheetFigures(perf), ['ttft50', 'ttft90', 'latency50', 'throughput', 'failRate', 'perfRequests']);
+  const costs = { panels: [{ type: 'cost', options: { format: 'bars' } }], columns: ['tokens', 'requests', 'input', 'cacheWrite', 'cacheRead', 'output', 'cost', 'cacheReuse'] };
+  assert.deepEqual(sheetFigures(costs), ['tokens', 'cost', 'requests', 'output', 'cache']);
+  // Requests alone come from performance, so they make no usage figures.
+  assert.deepEqual(sheetFigures({ panels: [], columns: ['requests', 'failures'] }), ['failRate', 'perfRequests']);
+  assert.deepEqual(sheetFigures({ panels: [{ type: 'available', options: {} }], columns: ['weekLeft', 'nextReset'] }), []);
+  S.data = saved;
+});
+
+test('a session\'s tokens split by kind, with shares of the whole', async () => {
+  const { tokenKinds } = await import('../../internal/api/dashboard/screens/session.js');
+  const t = tokenKinds({ cache_read_tokens: 300, cache_write_tokens: 50, input_tokens: 50, output_tokens: 100 });
+  assert.equal(t.total, 500);
+  assert.deepEqual(t.kinds.map((k) => [k.label, k.v, k.share]), [['Read from cache', 300, 60], ['Written to cache', 50, 10], ['Input', 50, 10], ['Output', 100, 20]]);
+  assert.deepEqual(tokenKinds({}).kinds.map((k) => k.share), [0, 0, 0, 0]);
+});
