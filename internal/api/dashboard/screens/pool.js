@@ -5,7 +5,7 @@
 // same projection as the per-account lines (burn.js), so the pool agrees
 // with the rows under it.
 import { S, esc, lanes, lane, setLane, accounts, logo, providerTitle, clock, day, dayKey, isToday } from "../core.js";
-import { projectedAt, readingAt, resetsUntil } from "./burn.js";
+import { projectedAt, resetsUntil } from "./burn.js";
 import { allowanceLines, leftAt } from "./panels.js";
 import { DAY, HOUR, fracOf, timeState, bindTime, backToNow, zoomHint, timeTicks, addDays, midnight, rangeText } from "./timeaxis.js";
 import { plot, lines, dot, card } from "./tplot.js";
@@ -44,14 +44,30 @@ export function pickPool(p) {
 // left out of the pool.
 export function poolLines(pool, ids, now) {
   const mine = accounts().filter((a) => a.provider === pool.provider && ids.includes(a.id)).map((a) => a.id);
-  return allowanceLines(mine, pool.kind, now).filter((l) => !l.blocked);
+  const ls = allowanceLines(mine, pool.kind, now).filter((l) => !l.blocked);
+  if (pool.kind !== "fable") return ls;
+  // Fable work also draws on the week every model shares, so an account
+  // holds the lower of the two.
+  const week = new Map(allowanceLines(mine, "week", now).map((l) => [l.id, l]));
+  return ls.map((l) => ({ ...l, week: week.get(l.id) || null }));
+}
+
+// What one limit holds at t: the reading up to now, the projection after.
+// With no rate to project it holds what it has until its refill.
+const lineAt = (l, t, now) => (t <= now ? leftAt(l, t, now) : projectedAt(l.tr, now, l.period, t) ?? (t < l.tr.reset || !(l.tr.reset > now) ? l.tr.leftNow : 100));
+// What an account holds at t, the one answer the line, the forecast and the
+// hover all give.
+export function heldAt(l, t, now) {
+  const v = lineAt(l, t, now);
+  const w = l.week ? lineAt(l.week, t, now) : null;
+  return v == null || w == null ? v : Math.min(v, w);
 }
 
 const mean = (vals) => { const v = vals.filter((x) => x != null); return v.length ? v.reduce((t, x) => t + x, 0) / v.length : null; };
 // Allowance left across a pool at t: the mean of its accounts, each counted
 // as empty where it has run out. Accounts hold equal allowances, so the mean
 // is the share of the pool's whole allowance that is left.
-export const poolAt = (ls, t, now) => mean(ls.map((l) => leftAt(l, t, now)));
+export const poolAt = (ls, t, now) => mean(ls.map((l) => heldAt(l, t, now)));
 
 // Where a pool is heading from now to end: {pts, low: {t, v}, out: time it
 // first has nothing left, refill: its next refill}. Sampled every hour and
@@ -61,7 +77,7 @@ export function poolForecast(ls, now, end) {
   const times = new Set([now]);
   for (let t = now + HOUR; t < end; t += HOUR) times.add(t);
   let refill = 0;
-  for (const l of ls) {
+  for (const l of ls.flatMap((x) => (x.week ? [x, x.week] : [x]))) {
     for (const r of resetsUntil(l.tr, now, end, l.period)) { times.add(r - 1); times.add(r); if (!refill || r < refill) refill = r; }
     if (l.tr.runsOut > now && l.tr.runsOut < end) times.add(l.tr.runsOut);
   }
@@ -69,8 +85,7 @@ export function poolForecast(ls, now, end) {
   const pts = [];
   let low = null, out = 0;
   for (const t of [...times].sort((a, b) => a - b)) {
-    // An account with no rate to project holds what it has until its refill.
-    const v = mean(ls.map((l) => (t === now ? l.tr.leftNow : projectedAt(l.tr, now, l.period, t) ?? (t < l.tr.reset || !(l.tr.reset > now) ? l.tr.leftNow : 100))));
+    const v = poolAt(ls, t, now);
     if (v == null) continue;
     pts.push({ t, v });
     if (!low || v < low.v) low = { t, v };
@@ -124,7 +139,7 @@ export function poolChart({ key, sc, label, acct = null }) {
   const past = [];
   if (ls.length) {
     for (let t = v.start - step; t < Math.min(now, v.end + step); t += step) {
-      const val = mean(ls.map((l) => readingAt(l.ser, t)));
+      const val = poolAt(ls, t, now);
       past.push(val == null ? null : { t, v: val });
     }
     if (now <= v.end + step) past.push({ t: now, v: sum.left });
@@ -134,13 +149,13 @@ export function poolChart({ key, sc, label, acct = null }) {
   // The picked account behind the pool: its readings, then where it heads.
   if (one) {
     const pts = [];
-    for (let t = v.start - step; t < Math.min(now, v.end + step); t += step) { const r = readingAt(one.ser, t); pts.push(r == null ? null : { t, v: r }); }
-    pts.push({ t: now, v: one.tr.leftNow });
+    for (let t = v.start - step; t < Math.min(now, v.end + step); t += step) { const r = heldAt(one, t, now); pts.push(r == null ? null : { t, v: r }); }
+    pts.push({ t: now, v: heldAt(one, now, now) });
     series.push({ color: "var(--pool-acct)", width: 1.25, pts });
     if (v.end > now) {
       const f = poolForecast([one], now, v.end);
       series.push({ color: "var(--pool-acct)", width: 1.25, dash: "4 4", pts: f.pts });
-      if (one.tr.runsOut > now && one.tr.runsOut < v.end) marks += mark(one.tr.runsOut, 0, v, `${shortName(one.label)} out, ${when(one.tr.runsOut)}`, "amber");
+      if (f.out > now) marks += mark(f.out, 0, v, `${shortName(one.label)} out, ${when(f.out)}`, "amber");
     }
   }
   series.push({ color: "var(--fg)", width: 1.5, pts: past });
@@ -171,7 +186,7 @@ export function poolChart({ key, sc, label, acct = null }) {
     if (!ls.length) return null;
     const val = poolAt(ls, t, now);
     if (val == null) return null;
-    const rows = ls.map((l) => ({ l, val: leftAt(l, t, now) })).filter((x) => x.val != null)
+    const rows = ls.map((l) => ({ l, val: heldAt(l, t, now) })).filter((x) => x.val != null)
       .map((x) => ({ k: x.l.label, v: pctText(x.val) + " left" }));
     const title = `${isToday(t) ? "Today" : day(t)} ${clock(t)}${t > now ? ", at this rate" : ""}`;
     return {

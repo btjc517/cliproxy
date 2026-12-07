@@ -51,14 +51,24 @@ function cellsFor(x, whole, cost) {
   return [meter(pctOf(tokens(x), whole)), int(x.requests), fmt(tokens(x)), r == null ? dash : Math.round(r) + "%", cost ? money(apiCost(x)) : dash];
 }
 
+// A session's counters cover its whole life, so only a session that began and
+// ended inside a stretch can be counted in it. One that began earlier
+// overlaps the stretch and cannot be split by time.
+const sessionIn = (s, from, to) => Date.parse(s.first_seen) >= from && Date.parse(s.last_seen) <= to;
+const sessionOver = (s, from, to) => Date.parse(s.last_seen) >= from && Date.parse(s.first_seen) <= to;
+
 // The breakdown's rows as data, so the list and the export say the same.
-// Returns {groups: [{key, mark, name, rows: [{name, text, icon, x, href}]}], total}.
+// Returns {groups: [{key, mark, name, rows: [{name, text, icon, x, href}]}],
+// total, left: sessions in the stretch that began before it}.
 export function breakdown(tab, { d, ids, shown, from, to, now, sort = "tokens", query = "", prov = "all", hideIdle = false, sessionList = [] }) {
   const by = sortVal[sort] || sortVal.tokens;
   const q = query.trim().toLowerCase();
   const match = (text) => !q || text.toLowerCase().includes(q);
+  // A provider filter narrows every tab's figures and the total alike.
+  if (prov !== "all") ids = ids.filter((id) => shown.some((a) => a.id === id && a.provider === prov));
   const sum = d ? usageSum(d, ids, from, to, now) : { sum: EMPTY(), per: {} };
   const groups = [];
+  let left = 0;
   if (tab === "day") {
     const days = new Map();
     if (d) for (const i of bucketsIn(d, from, to)) {
@@ -71,7 +81,9 @@ export function breakdown(tab, { d, ids, shown, from, to, now, sort = "tokens", 
       .filter((r) => match(r.text) && (!hideIdle || r.x.requests > 0)).sort((a, b) => (sort === "tokens" ? b.t - a.t : by(b.x) - by(a.x)));
     if (rows.length) groups.push({ key: "days", name: "Days", rows });
   } else if (tab === "session") {
-    const rows = sessionList.filter((s) => Date.parse(s.last_seen) >= from && Date.parse(s.first_seen) <= to && (prov === "all" || s.provider === prov))
+    const mine = sessionList.filter((s) => sessionOver(s, from, to) && (prov === "all" || s.provider === prov));
+    left = mine.filter((s) => !sessionIn(s, from, to)).length;
+    const rows = mine.filter((s) => sessionIn(s, from, to))
       .map((s) => ({ text: sessionLabel(s), s, x: s, href: sessionHref(s), running: isRunning(s, now) }))
       .filter((r) => match(r.text + " " + (r.s.machine || ""))).sort((a, b) => by(b.x) - by(a.x));
     for (const [key, name, pick] of [["running", "Running", (r) => r.running], ["ended", "Ended", (r) => !r.running]]) {
@@ -86,7 +98,7 @@ export function breakdown(tab, { d, ids, shown, from, to, now, sort = "tokens", 
       if (rows.length) groups.push({ key: p, name: providerTitle(p), rows });
     }
   }
-  return { groups, total: sum.sum };
+  return { groups, total: sum.sum, left };
 }
 
 function csv(tab, b) {
@@ -156,7 +168,8 @@ export function view() {
     })),
   }));
   const total = tab === "account" && b.groups.length ? { name: sc.some ? "Picked accounts" : "All accounts", cells: ["", int(b.total.requests), fmt(tokens(b.total)), cacheReuse(b.total) == null ? "" : Math.round(cacheReuse(b.total)) + "%", cost ? money(apiCost(b.total)) : ""] } : null;
-  const list = bandList({ id: "us-" + tab, cols, groups, total, empty: ctx.span.usage ? "Nothing to show for this stretch." : "Loading" });
+  const leftOut = tab === "session" && b.left ? `<div class="lfoot"><span>${b.left === 1 ? "1 session that began earlier is left out, its use cannot be split by time" : int(b.left) + " sessions that began earlier are left out, their use cannot be split by time"}</span></div>` : "";
+  const list = bandList({ id: "us-" + tab, cols, groups, total, empty: ctx.span.usage ? "Nothing to show for this stretch." : "Loading" }) + leftOut;
   const searching = S.ui.usSearch || !!S.ui.usQuery;
   const filtered = (S.ui.usProv && S.ui.usProv !== "all") || S.ui.usHideIdle;
   const tabrow = `<div class="tabrow lined"><div class="tabs">${TABS.map(([id, label]) => `<button class="tab ${tab === id ? "on" : ""}" data-us-tab="${id}">${label}</button>`).join("")}</div>
@@ -178,7 +191,7 @@ export function view() {
   const provHtml = provs.map((r) => sheetRow({ icon: logo(r.p, "sm"), name: esc(providerTitle(r.p)), vals: [{ html: win ? share1(pctOf(tokens(r.x), winTokens)) : "–", w: 64 }, { html: win ? esc(fmt(tokens(r.x))) : "–", cls: "fg", w: 64 }] })).join("");
   const kinds = [["Read from cache", "cache_read_tokens"], ["Written to cache", "cache_write_tokens"], ["Input", "input_tokens"], ["Output", "output_tokens"]];
   const kindHtml = kinds.map(([label, k]) => sheetRow({ name: `<span class="muted">${label}</span>`, vals: [{ html: win ? share1(pctOf(win.sum[k] || 0, winTokens)) : "–", w: 64 }, { html: win ? esc(fmt(win.sum[k] || 0)) : "–", cls: "fg", w: 64 }] })).join("");
-  const busy = all.filter((s) => Date.parse(s.last_seen) >= from && Date.parse(s.first_seen) <= to).sort((x, y) => tokens(y) - tokens(x)).slice(0, 5);
+  const busy = all.filter((s) => sessionIn(s, from, to)).sort((x, y) => tokens(y) - tokens(x)).slice(0, 5);
   const busyHtml = busy.length
     ? busy.map((s) => sheetRow({ icon: statusIcon(isRunning(s, now) ? "running" : "ended"), name: esc(sessionLabel(s)), href: sessionHref(s), vals: [{ html: esc(fmt(tokens(s))), cls: "fg" }] })).join("")
     : `<div class="shempty">No sessions in this stretch</div>`;

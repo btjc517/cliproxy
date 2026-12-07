@@ -457,6 +457,30 @@ test('the usage breakdown groups accounts by provider, biggest first, and sums t
   assert.equal(b.total.requests, 7);
   const used = breakdown('account', { d, ids: shown.map((a) => a.id), shown, from: now - 2 * HOUR, to: now, now, hideIdle: true, prov: 'claude' });
   assert.deepEqual(used.groups.map((g) => g.rows.map((r) => r.a.id)), [['fableout', 'ready']]);
+  assert.equal(used.total.requests, 6, 'the total follows the provider filter');
+  const days = breakdown('day', { d, ids: shown.map((x) => x.id), shown, from: now - 2 * HOUR, to: now, now, prov: 'codex' });
+  assert.equal(days.groups[0].rows.reduce((t, r) => t + r.x.requests, 0), 1, 'days follow the provider filter');
+  // A session's counters cover its whole life: one that began before the
+  // stretch is left out and counted, not shown with figures from outside it.
+  const ses = (id, first, last) => ({ ...c(500, 1000), id, provider: 'claude', first_seen: iso(first), last_seen: iso(last) });
+  const by = breakdown('session', { d, ids: shown.map((x) => x.id), shown, from: now - 2 * HOUR, to: now, now, sessionList: [ses('old', now - 5 * HOUR, now - HOUR), ses('new', now - HOUR, now - 60e3)] });
+  assert.deepEqual(by.groups.flatMap((g) => g.rows.map((r) => r.s.id)), ['new']);
+  assert.equal(by.left, 1);
+});
+
+test('an account holds the lower of its Fable limit and the shared week, in the line, the forecast and the hover', async () => {
+  const { heldAt, poolAt, poolForecast } = await import('../../internal/api/dashboard/screens/pool.js');
+  const line = (leftNow, rate, week) => ({ id: 'x', ser: {}, period: 0, blocked: '', lastAt: now, tr: { leftNow, rate, reset: now + DAY }, week: week || null });
+  const spent = line(80, null, line(0, null));
+  assert.equal(heldAt(spent, now, now), 0, 'a used up week leaves no Fable to use');
+  assert.equal(heldAt(spent, now + HOUR, now), 0);
+  // One account with no rate to project, one running down: every forecast
+  // point is what the hover says at that time.
+  const ls = [line(80, null), line(50, 10)];
+  const fc = poolForecast(ls, now, now + 5 * HOUR);
+  assert.ok(fc.pts.length > 4);
+  for (const pt of fc.pts) assert.equal(pt.v, poolAt(ls, pt.t, now));
+  assert.equal(fc.pts.at(-1).v, 40, '80 held and 0 left');
 });
 
 test('sessions list what is running first', async () => {
