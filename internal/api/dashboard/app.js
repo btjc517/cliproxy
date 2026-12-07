@@ -10,9 +10,12 @@ import * as session from "./screens/session.js";
 import * as routing from "./screens/routing.js";
 import * as settings from "./screens/settings.js";
 import * as resets from "./screens/resets.js";
+import * as allowance from "./screens/allowance.js";
+import * as usage from "./screens/usage.js";
 import { V, allViews, loadViews, redirect, viewHref } from "./screens/views.js";
 import { viewMenu, newViewFromSidebar } from "./screens/viewmenus.js";
 import { initSidebar, toggleButton, handleHtml } from "./sidebar.js";
+import { initSheet } from "./screens/kit.js";
 
 const NAV = [
   { id: "overview", href: "#/", label: "Overview", icon: "overview" },
@@ -39,6 +42,9 @@ function route() {
   if (a === "accounts" && b === "add") return { nav: "accounts", screen: accounts, params: [], add: true };
   if (a === "accounts" && b) return { nav: "accounts", screen: account, params: [b] };
   if (a === "sessions" && b) return { nav: "sessions", screen: session, params: [b] };
+  // Allowance and Usage are pages of their own; every other view is a stack of panels.
+  if (a === "telemetry" && b === "allowance") return { nav: "view:allowance", screen: allowance, params: [] };
+  if (a === "telemetry" && b === "usage") return { nav: "view:usage", screen: usage, params: [] };
   if (a === "telemetry") return { nav: "view:" + (b || ""), screen: telemetry, params: [b || ""] };
   const map = { accounts, sessions, routing, settings, resets };
   return map[a] ? { nav: a, screen: map[a], params: [] } : { nav: "overview", screen: overview, params: [] };
@@ -217,6 +223,9 @@ setInterval(() => { if (Date.now() - S.gestureAt > 1000) load(); }, 15000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
 
 applyTheme();
+initSheet();
 shell();
-loadViews().then(() => render());
+// A saved view's windows are known only once the views are: a first reading
+// asked for without them does not draw it, so ask again.
+loadViews().then(() => { render(); if (!dataCurrent()) load(); });
 load();

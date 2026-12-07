@@ -161,14 +161,16 @@ test('a limit an account does not have gets no column, and Fable gets one', () =
   assert.match(text(tableHtml({ columns: ['weekLeft', 'shortLeft'] }, ctx).split('class="tr head"')[1]), /5h left/);
 });
 
-test('every reset an account holds is named and usable from its row', () => {
+test('every reset an account holds is named and usable from its row', async () => {
   pool();
+  // One quiet button per account: a count on it, every kind named in its tooltip.
   const html = accountsTable(new Set(['fableout'])).html;
-  assert.match(html, /data-reset-chip="fableout\|f"[^>]*>Fable reset</);
-  assert.match(html, /data-reset-chip="fableout\|w"[^>]*>Full reset</);
-  // Two of a kind are counted, not hidden behind one tag.
+  assert.match(html, /class="rbtn " data-resets="fableout" title="Fable reset, Full reset"[^>]*>.*<b>2<\/b><\/button>/);
+  // Two of a kind are counted, not hidden behind one name.
   S.data.router.accounts.fableout.resets.push({ id: 'f2', title: 'Fable reset', left: 1, total: 1, usable_now: true, clears_titles: ['Fable week'], advice: { action: 'hold' } });
-  assert.match(accountsTable(new Set(['fableout'])).html, />2 Fable resets</);
+  assert.match(accountsTable(new Set(['fableout'])).html, /title="2 Fable resets, Full reset"[^>]*>.*<b>3<\/b>/);
+  const { resetKinds } = await import('../../internal/api/dashboard/screens/resets.js');
+  assert.deepEqual(resetKinds(acct('fableout')).map((k) => [k.name, k.n, k.first.id]), [['Fable reset', 2, 'f'], ['Full reset', 1, 'w']], 'each kind opens its own reset');
 });
 
 test('the timeline names a held account in the words its row uses', () => {
@@ -274,10 +276,10 @@ test('every page says which page it is', async () => {
   pool();
   const overview = await import('../../internal/api/dashboard/screens/overview.js');
   const accountsScreen = await import('../../internal/api/dashboard/screens/accounts.js');
-  assert.match(overview.view().html, /<div class="bar titled"><span class="title">Overview<\/span>/);
+  assert.match(overview.view().html, /<div class="bar titled pgbar"><span class="title">Overview<\/span>/);
   assert.match(accountsScreen.view({}).html, /<div class="bar titled"><span class="title">Accounts<\/span>/);
   const sessionsScreen = await import('../../internal/api/dashboard/screens/sessions.js');
-  assert.match(sessionsScreen.view({}).html, /<div class="bar wrap titled">\s*<span class="title">Sessions<\/span>\s*<div class="tabs">/, 'ahead of its tabs');
+  assert.match(sessionsScreen.view({}).html, /<div class="bar titled pgbar"><span class="title">Sessions<\/span>/);
 });
 
 test('the timeline writes an account on one line, as the tables do', async () => {
@@ -382,4 +384,109 @@ test('an Allowance row says why its account is not counted as working', () => {
   // Counted rows and working rows agree: one row without a reason, one working.
   const working = ['ready', 'fableout', 'weekout', 'refused', 'reserve'].filter((id) => !/used up|Refused|cancelled|blocked/i.test(row(id)));
   assert.deepEqual(working, ['ready']);
+});
+
+// ---------- the redesigned pages ----------
+
+test('a pool is the mean of the accounts that can be used, and names where it heads', async () => {
+  pool();
+  const { pools, poolSummary, poolLines } = await import('../../internal/api/dashboard/screens/pool.js');
+  const ids = S.data.accounts.map((a) => a.id);
+  const list = pools(ids);
+  assert.deepEqual(list.map((p) => [p.id, p.title, p.kind, p.usable, p.total]), [['claude:fable', 'Fable', 'fable', 1, 5], ['claude:other', 'Other models', 'week', 3, 5], ['codex:all', 'Codex', 'week', 1, 1]]);
+  // The refused account holds nothing anyone can use: it is not in the mean.
+  assert.deepEqual(poolLines(list[0], ids, now).map((l) => l.id).sort(), ['fableout', 'ready', 'reserve', 'weekout']);
+  assert.equal(Math.round(poolSummary(list[0], ids, now).left), 11, 'Fable: 44, 0, 0 and 0');
+  assert.equal(Math.round(poolSummary(list[1], ids, now).left), 22, 'other models: 54, 31, 0 and 4');
+  assert.equal(Math.round(poolSummary(list[2], ids, now).left), 90);
+  assert.match(poolSummary(list[2], ids, now).sub, /^Refills /);
+});
+
+test('the overview rows show the kind of work picked, and say when an account is out of it', async () => {
+  pool();
+  const { accountBands } = await import('../../internal/api/dashboard/screens/acctbands.js');
+  const html = accountBands(new Set(S.data.accounts.map((a) => a.id)), { id: 't' }).html;
+  const cut = /<(?:div|a) class="(?:brow|blg)/;
+  const row = (id) => text(html.split(`data-row-acct="${id}">`)[1].split(cut)[0]);
+  assert.match(text(html.split('data-group="claude">')[1].split(cut)[0]), /^Claude 1 of 5 Now Left Refills Resets$/);
+  assert.match(row('ready'), /In use 44%/);
+  assert.match(row('fableout'), /Fable week used up 0%/);
+  assert.match(row('refused'), /Refused by the provider$/, 'no bar for a reading nobody can use');
+  assert.match(text(html.split('data-group="codex">')[1].split(cut)[0]), /^Codex 1 of 1 /);
+});
+
+test('a folded group keeps its band and hides its rows', async () => {
+  const { bandList, setFolded, isFolded } = await import('../../internal/api/dashboard/screens/kit.js');
+  const list = () => bandList({ id: 'fold-test', cols: [{ label: 'Left', w: 100 }], groups: [{ key: 'g', name: 'Group', count: '1', rows: [{ name: 'only row', cells: ['44%'] }] }] });
+  assert.match(list(), /only row/);
+  assert.match(list(), /aria-expanded="true"/);
+  setFolded('fold-test:g', true);
+  assert.equal(isFolded('fold-test:g'), true);
+  assert.doesNotMatch(list(), /only row/);
+  assert.match(list(), /Group/, 'the band stays, with its headers');
+  assert.match(list(), /aria-expanded="false"/);
+  setFolded('fold-test:g', false);
+  assert.match(list(), /only row/);
+});
+
+test('what needs someone is listed until it is dismissed, and what comes next is in time order', async () => {
+  pool();
+  const { needsYou, comingUp } = await import('../../internal/api/dashboard/screens/overview.js');
+  S.data.router.accounts.fableout.resets[0].ends_at = iso(now + 2 * DAY);
+  const accts = S.data.accounts.map((a) => ({ ...a, mode: 'rotation' }));
+  const needs = needsYou(accts, now);
+  assert.match(needs[0].text, /^1 reset expires /);
+  assert.ok(needs.some((n) => n.text === 'refused is refused by the provider' && n.href === '#/accounts/refused'));
+  const next = comingUp(accts, now, 20);
+  assert.ok(next.length > 0);
+  assert.deepEqual(next.map((e) => e.t), next.map((e) => e.t).slice().sort((a, b) => a - b));
+  assert.ok(!next.some((e) => /^refused /.test(e.text)), 'an account the provider refuses has nothing coming');
+  assert.ok(next.some((e) => e.text === 'weekout is back'));
+});
+
+test('the usage breakdown groups accounts by provider, biggest first, and sums them', async () => {
+  pool();
+  const { breakdown } = await import('../../internal/api/dashboard/screens/usage.js');
+  const c = (tokens, requests) => ({ requests, failed: 0, input_tokens: tokens, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, api_cost: 0 });
+  const d = { starts: [now - 2 * HOUR, now - HOUR], ends: [now - HOUR, now], step: HOUR, accounts: { ready: [c(100, 1), c(50, 1)], fableout: [c(900, 4), null], codex: [null, c(10, 1)] } };
+  const shown = S.data.accounts.map((a) => ({ ...a, mode: 'rotation' }));
+  const b = breakdown('account', { d, ids: shown.map((a) => a.id), shown, from: now - 2 * HOUR, to: now, now });
+  assert.deepEqual(b.groups.map((g) => g.key), ['claude', 'codex']);
+  assert.deepEqual(b.groups[0].rows.slice(0, 2).map((r) => r.a.id), ['fableout', 'ready']);
+  assert.equal(b.total.input_tokens, 1060);
+  assert.equal(b.total.requests, 7);
+  const used = breakdown('account', { d, ids: shown.map((a) => a.id), shown, from: now - 2 * HOUR, to: now, now, hideIdle: true, prov: 'claude' });
+  assert.deepEqual(used.groups.map((g) => g.rows.map((r) => r.a.id)), [['fableout', 'ready']]);
+  assert.equal(used.total.requests, 6, 'the total follows the provider filter');
+  const days = breakdown('day', { d, ids: shown.map((x) => x.id), shown, from: now - 2 * HOUR, to: now, now, prov: 'codex' });
+  assert.equal(days.groups[0].rows.reduce((t, r) => t + r.x.requests, 0), 1, 'days follow the provider filter');
+  // A session's counters cover its whole life: one that began before the
+  // stretch is left out and counted, not shown with figures from outside it.
+  const ses = (id, first, last) => ({ ...c(500, 1000), id, provider: 'claude', first_seen: iso(first), last_seen: iso(last) });
+  const by = breakdown('session', { d, ids: shown.map((x) => x.id), shown, from: now - 2 * HOUR, to: now, now, sessionList: [ses('old', now - 5 * HOUR, now - HOUR), ses('new', now - HOUR, now - 60e3)] });
+  assert.deepEqual(by.groups.flatMap((g) => g.rows.map((r) => r.s.id)), ['new']);
+  assert.equal(by.left, 1);
+});
+
+test('an account holds the lower of its Fable limit and the shared week, in the line, the forecast and the hover', async () => {
+  const { heldAt, poolAt, poolForecast } = await import('../../internal/api/dashboard/screens/pool.js');
+  const line = (leftNow, rate, week) => ({ id: 'x', ser: {}, period: 0, blocked: '', lastAt: now, tr: { leftNow, rate, reset: now + DAY }, week: week || null });
+  const spent = line(80, null, line(0, null));
+  assert.equal(heldAt(spent, now, now), 0, 'a used up week leaves no Fable to use');
+  assert.equal(heldAt(spent, now + HOUR, now), 0);
+  // One account with no rate to project, one running down: every forecast
+  // point is what the hover says at that time.
+  const ls = [line(80, null), line(50, 10)];
+  const fc = poolForecast(ls, now, now + 5 * HOUR);
+  assert.ok(fc.pts.length > 4);
+  for (const pt of fc.pts) assert.equal(pt.v, poolAt(ls, pt.t, now));
+  assert.equal(fc.pts.at(-1).v, 40, '80 held and 0 left');
+});
+
+test('sessions list what is running first', async () => {
+  const { sessionGroups } = await import('../../internal/api/dashboard/screens/sessions.js');
+  const s = (id, ago, requests) => ({ id, first_seen: iso(now - ago - HOUR), last_seen: iso(now - ago), requests });
+  const groups = sessionGroups([s('old', 3 * HOUR, 9), s('live', 60e3, 1), s('older', 5 * HOUR, 2), s('live2', 5 * 60e3, 7)], { now });
+  assert.deepEqual(groups.map((g) => [g.key, g.rows.map((r) => r.id)]), [['running', ['live', 'live2']], ['earlier', ['old', 'older']]]);
+  assert.deepEqual(sessionGroups([s('a', 3 * HOUR, 1), s('b', 4 * HOUR, 5)], { now, sort: 'requests' })[0].rows.map((r) => r.id), ['b', 'a']);
 });

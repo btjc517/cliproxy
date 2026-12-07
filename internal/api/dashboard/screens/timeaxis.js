@@ -278,6 +278,14 @@ export function plotWidth() {
   queueMicrotask(() => { widthNow = null; });
   return widthNow;
 }
+// A page whose plots are not the full width of the panel (they share it with
+// the details sheet, and have no gutters) says what its plots get, for the
+// rest of the task.
+export function claimPlotWidth(px) {
+  if (typeof document === "undefined") return;
+  widthNow = Math.max(120, px);
+  queueMicrotask(() => { widthNow = null; });
+}
 
 // ---------- a page's time state ----------
 

@@ -160,7 +160,12 @@ globalThis.document = {
 };
 globalThis.window = Object.assign(new EventTarget(), { innerWidth: 1400, innerHeight: 900, scrollY: 0, scrollTo() {} });
 globalThis.getComputedStyle = () => ({ fontFamily: 'sans-serif' });
-globalThis.location = { hash: '#/telemetry/usage', hostname: 'localhost', replace(h) { this.hash = h; } };
+// A saved view with the usage panels: the stacked-panel page these tests drive.
+// The built-in Usage view has a page of its own (screens/usage.js).
+const VIEW = { id: 'v-smooth', name: 'Usage panels', window: 'last7d', accounts: null,
+  panels: [{ type: 'tokens', options: { format: 'lines' } }, { type: 'cost', options: { format: 'bars' } }, { type: 'requests', options: { format: 'lines' } }, { type: 'activity', options: {} }],
+  columns: ['tokens', 'requests', 'input', 'cacheWrite', 'cacheRead', 'output', 'cost', 'cacheReuse'] };
+globalThis.location = { hash: '#/telemetry/v-smooth', hostname: 'localhost', replace(h) { this.hash = h; } };
 
 // ---------- a fake proxy ----------
 
@@ -210,7 +215,7 @@ function proxyData(url) {
 const proxy = { calls: [], hold: false, waiting: [], tokens: 1000 };
 const reply = (body) => ({ ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(body)) });
 globalThis.fetch = (url, init = {}) => {
-  if (String(url).startsWith('/dashboard/views')) return Promise.resolve(reply({ views: [], default: '', deleted: [], revision: 1 }));
+  if (String(url).startsWith('/dashboard/views')) return Promise.resolve(reply({ views: [VIEW], default: '', deleted: [], revision: 1 }));
   proxy.calls.push(String(url));
   const body = proxyData(String(url));
   if (!proxy.hold) return Promise.resolve(reply(body));
