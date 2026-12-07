@@ -70,7 +70,7 @@ function detail(s, nm, now) {
     });
   }).join("") || `<div class="shempty">No account has answered yet</div>`;
   return `<div class="shtitle">${statusIcon(running ? "running" : s.failed ? "alert" : "ended")}<a class="know" href="${esc(sessionHref(s))}" title="Open this session">${esc(sessionLabel(s))}</a></div>
-    <section class="shs">${row("Status", running ? "Running" : "Ended")}${row("Started", esc(started))}${row("Ran for", esc(ranFor(last - first)))}${row("Machine", esc(s.machine || "–"))}${row("Threads", int((s.threads || []).length))}</section>
+    <section class="shs">${row("Status", running ? "Running" : "Ended")}${row("Started", esc(started))}${row("Ran for", esc(ranFor(last - first)))}${row("Machine", esc(s.machine || "–"))}${(s.threads || []).length ? row("Threads", int(s.threads.length)) : ""}</section>
     <section class="shs"><div class="shl"><b>Use</b></div>${row("Requests", int(s.requests))}${row("Failed", int(s.failed), s.failed ? "amber" : "")}${row("Tokens", esc(fmt(tokens(s))))}${row("Read from cache", reuse == null ? "–" : Math.round(reuse) + "%")}${costKnown() ? row("Value at API prices", esc(money(apiCost(s)))) : ""}</section>
     <section class="shs"><div class="shl"><b>Accounts used</b><span class="kdim">${ids.length || ""}</span></div>${used}</section>`;
 }
