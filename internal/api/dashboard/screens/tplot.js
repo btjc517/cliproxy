@@ -106,7 +106,7 @@ export function dot(t, val, max, color, v, cls = "end", acct = "") {
 
 // Stacked bars, one per bucket. buckets: [{t0, t1, segs: [{v, color, acct}]}],
 // the first segment at the bottom. A bar takes most of its bucket's width,
-// at most 32px, and the top segment gets rounded corners.
+// at most 32px, and the top segment gets slightly rounded corners.
 export function bars(buckets, v, max) {
   const w = plotWidth();
   return buckets.map((b) => {
@@ -116,7 +116,9 @@ export function bars(buckets, v, max) {
     const bw = Math.max(1, Math.min(32, px * (px > 12 ? 0.6 : 0.7)));
     const total = b.segs.reduce((t, s) => t + (s.v > 0 ? s.v : 0), 0);
     if (!total) return "";
-    const segs = b.segs.filter((s) => s.v > 0).map((s, i, all) => `<i ${s.acct ? `data-acct="${esc(s.acct)}"` : ""} style="height:${((Math.min(s.v, max) / max) * 100).toFixed(3)}%;background:${s.color}${i === all.length - 1 ? ";border-radius:2px 2px 0 0" : ""}"></i>`).join("");
+    // The top is rounded a little: 1px on a thin bar, 2px on a wide one.
+    const top = bw < 6 ? "1px" : "2px";
+    const segs = b.segs.filter((s) => s.v > 0).map((s, i, all) => `<i ${s.acct ? `data-acct="${esc(s.acct)}"` : ""} style="height:${((Math.min(s.v, max) / max) * 100).toFixed(3)}%;background:${s.color}${i === all.length - 1 ? `;border-radius:${top} ${top} 0 0` : ""}"></i>`).join("");
     return `<div class="tp-bar" style="left:calc(${pc((f0 + f1) / 2)} - ${(bw / 2).toFixed(1)}px);width:${bw.toFixed(1)}px">${segs}</div>`;
   }).join("");
 }

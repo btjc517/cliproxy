@@ -6,6 +6,7 @@ import {
 } from "../core.js";
 import { region } from "../paint.js";
 import { readAt } from "./common.js";
+import { resetGlyph } from "./kit.js";
 
 const router = () => S.data?.router || {};
 
@@ -13,6 +14,8 @@ export const resetMode = () => (router().reset_mode === "auto" ? "auto" : "off")
 
 const grants = (a) => router().accounts?.[a.id]?.resets || [];
 const unused = (a) => grants(a).filter((g) => g.left > 0);
+// The resets an account holds and has not used, for the screens that list them.
+export const unusedResets = unused;
 
 // The resets worth using now, best first, with their accounts.
 export function suggestions() {
@@ -163,39 +166,51 @@ function resetEvents() {
   return `<div class="sec last"><div class="sech tall"><div class="t"><b>Recent uses</b></div></div>${table(cols, rows)}</div>`;
 }
 
-// An account's unused resets, named, for any row on the dashboard: one chip
-// per kind ("Fable reset", "Full reset"), with a count when it holds several
-// of a kind. A chip opens the same confirmation as the Resets page, so a
-// reset is used from wherever the account is shown. Brand-coloured when the
-// advice is to use it now. bindResetChips makes them work.
-export function resetChips(a) {
+// An account's unused resets on any row of the dashboard: the Resets icon as
+// a quiet button with a count badge, dim until hovered. Its tooltip names each
+// kind it holds. One kind opens the same confirmation as the Resets page; two
+// or more open a menu that names them first, so a reset is used from wherever
+// the account is shown and never without its name on the button that uses it.
+export function resetKinds(a) {
   const mine = unused(a);
-  if (!mine.length || state(a).code === "off") return "";
+  if (!mine.length || state(a).code === "off") return [];
   const kinds = new Map();
   for (const g of mine) {
-    const k = kinds.get(title(g)) || { first: g, n: 0, use: false };
+    const k = kinds.get(title(g)) || { name: title(g), first: g, n: 0, use: false };
     k.n += g.left > 1 ? g.left : 1;
     if (g.advice?.action === "use" && !k.use) { k.use = true; k.first = g; }
     kinds.set(title(g), k);
   }
-  return `<span class="chips">${[...kinds.entries()].map(([name, k]) => {
-    const g = k.first;
-    const tip = `Clears ${clearsSentence(g)}. ${k.use ? "Worth using now. " : ""}${g.advice?.reason || ""}`;
-    return `<button class="pill chip ${k.use ? "" : "grey"}" data-reset-chip="${esc(a.id)}|${esc(g.id)}" title="${esc(tip)}">${esc(k.n > 1 ? `${k.n} ${name}s` : name)}</button>`;
-  }).join("")}</span>`;
+  return [...kinds.values()];
+}
+const kindText = (k) => (k.n > 1 ? `${k.n} ${k.name}s` : k.name);
+// When the account's soonest unused reset expires, or 0.
+export const resetsExpire = (a) => unused(a).reduce((t, g) => { const e = Date.parse(g.ends_at || "") || 0; return e && (!t || e < t) ? e : t; }, 0);
+
+export function resetChips(a) {
+  const kinds = resetKinds(a);
+  if (!kinds.length) return "";
+  const n = kinds.reduce((t, k) => t + k.n, 0);
+  const use = kinds.some((k) => k.use);
+  const tip = `${kinds.map(kindText).join(", ")}${use ? ". Worth using now" : ""}`;
+  return `<button class="rbtn ${use ? "use" : ""}" data-resets="${esc(a.id)}" title="${esc(tip)}" aria-label="${esc(n === 1 ? "1 reset to use" : n + " resets to use")}: ${esc(tip)}">${resetGlyph(14)}<b>${n}</b></button>`;
+}
+
+function openReset(anchor, a, g) {
+  if (g.usable_now) confirmUse(anchor, a, g);
+  else location.hash = "#/resets";
 }
 
 export function bindResetChips(root) {
-  root.querySelectorAll("[data-reset-chip]").forEach((b) => {
+  root.querySelectorAll("[data-resets]").forEach((b) => {
     b.onclick = (e) => {
       e.preventDefault();
       e.stopPropagation();
-      const [id, grant] = b.dataset.resetChip.split("|");
-      const a = accounts().find((x) => x.id === id);
-      const g = a && grants(a).find((x) => x.id === grant);
-      if (!g) return;
-      if (g.usable_now) confirmUse(b, a, g);
-      else location.hash = "#/resets";
+      const a = accounts().find((x) => x.id === b.dataset.resets);
+      const kinds = a ? resetKinds(a) : [];
+      if (!kinds.length) return;
+      if (kinds.length === 1) return openReset(b, a, kinds[0].first);
+      menu(b, kinds.map((k) => ({ a: kindText(k), b: `Clears ${clearsSentence(k.first)}${k.use ? ". Worth using now" : ""}`, run: () => openReset(b, a, k.first) })), { width: 280 });
     };
   });
 }
