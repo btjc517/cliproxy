@@ -439,3 +439,49 @@ func TestApplyThinkingWithModelInfoUsesOriginalResponsesEffort(t *testing.T) {
 		t.Fatalf("output effort = %q, want max; body=%s", got, out)
 	}
 }
+
+func TestCodexPersistentWireEffort(t *testing.T) {
+	const baseline = `{"reasoning":{"effort":"disabled","context":"all_turns"}}`
+	const update = `{"reasoning":{"effort":"high"},"input":[{"type":"configuration_update","reasoning":{"effort":"disabled"}}]}`
+	for _, tc := range []struct {
+		name, model, source, body string
+		updates, wantErr          bool
+		want                      string
+	}{
+		{"baseline", "gpt-6.3-astra", "openai-response", baseline, false, false, "disabled"},
+		{"native baseline", "gpt-6.3-astra", "codex", baseline, true, false, "disabled"},
+		{"preserve update", "gpt-6.3-astra", "openai-response", update, true, false, "high"},
+		{"collapse update", "gpt-6.3-astra", "openai-response", update, false, false, "disabled"},
+		{"suffix wins", "gpt-6.3-astra(high)", "openai-response", baseline, false, false, "high"},
+		{"unsupported model", "gpt-6-astra", "openai-response", baseline, false, true, ""},
+		{"not a chat level", "gpt-6.3-astra", "openai", baseline, false, true, ""},
+		{"not a wire level", "gpt-6.3-astra", "openai-response", `{"reasoning":{"effort":"persistent"}}`, false, true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := registry.LookupStaticModelInfo(thinking.ParseSuffix(tc.model).ModelName)
+			if info == nil {
+				t.Fatalf("model missing from catalog: %s", tc.model)
+			}
+			info.SupportConfigurationUpdate = tc.updates
+			out, err := thinking.ApplyThinkingWithModelInfo([]byte(tc.body), []byte(tc.body), tc.model, tc.source, "codex", "codex", info)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("unexpected validation result: err=%v, body=%s", err, out)
+			}
+			if tc.wantErr {
+				return
+			}
+			if got := gjson.GetBytes(out, "reasoning.effort").String(); got != tc.want {
+				t.Fatalf("got %q, want %q: %s", got, tc.want, out)
+			}
+			if tc.body == baseline && gjson.GetBytes(out, "reasoning.context").String() != "all_turns" {
+				t.Fatalf("lost reasoning context: %s", out)
+			}
+			if tc.updates && string(out) != tc.body {
+				t.Fatalf("native timeline changed: %s", out)
+			}
+			if !tc.updates && gjson.GetBytes(out, "input.0").Exists() {
+				t.Fatalf("unsupported update retained: %s", out)
+			}
+		})
+	}
+}

@@ -53,6 +53,13 @@ func ValidateConfig(config ThinkingConfig, modelInfo *registry.ModelInfo, fromFo
 		return &config, nil
 	}
 
+	// Codex sends "disabled" for Persistent. Preserve it only on native
+	// Responses requests to models that declare this client mode.
+	if config.Mode == ModeLevel && config.Level == "disabled" && !fromSuffix &&
+		isResponsesFormat(fromFormat) && toFormat == "codex" && HasLevel(support.Modes, "persistent") {
+		return &config, nil
+	}
+
 	// allowClampUnsupported determines whether to clamp unsupported levels instead of returning an error.
 	// This applies when crossing provider families (e.g., openai→gemini, claude→gemini) and the target
 	// model supports discrete levels. Same-family conversions require strict validation.
